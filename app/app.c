@@ -857,8 +857,8 @@ static void handle_input(void) {
         } else if (k == B_SEL) {
             ui.track = (uint8_t)((ui.track + 1u) % NUM_SELECT_SLOTS);
             if (ui.track == 5u) { ui.page = PAGE_MIX; ui.subpage = 0u; }
-            else if (ui.track == 4u && ui.page == PAGE_MIX) { ui.page = PAGE_FX_CLOUDS1; ui.subpage = 0u; }
-            else if (ui.page == PAGE_MIX) { ui.subpage = 0u; }
+            else if (ui.track == 4u) { ui.page = PAGE_FX_CLOUDS1; ui.subpage = 0u; }
+            else if (ui.page != PAGE_SEQ && ui.page != PAGE_LFO) { ui.page = PAGE_RINGS; ui.subpage = 0u; }
             app_say("SELECT", TRACK_NAMES[ui.track]);
         } else if (k == B_PLAY) {
             g_seq_playing = (uint8_t)!g_seq_playing;
@@ -918,8 +918,8 @@ static void handle_input(void) {
         if (k == EN_SELECT) {
             ui.track = (uint8_t)(((int32_t)ui.track + e + (int32_t)NUM_SELECT_SLOTS) % (int32_t)NUM_SELECT_SLOTS);
             if (ui.track == 5u) { ui.page = PAGE_MIX; ui.subpage = 0u; }
-            else if (ui.track == 4u && ui.page == PAGE_MIX) { ui.page = PAGE_FX_CLOUDS1; ui.subpage = 0u; }
-            else if (ui.page == PAGE_MIX) { ui.subpage = 0u; }
+            else if (ui.track == 4u) { ui.page = PAGE_FX_CLOUDS1; ui.subpage = 0u; }
+            else if (ui.page != PAGE_SEQ && ui.page != PAGE_LFO) { ui.page = PAGE_RINGS; ui.subpage = 0u; }
             app_say("SELECT", TRACK_NAMES[ui.track]);
         } else if (k == EN_ALGO) {
             g_save.seq_scale = (uint8_t)(((int32_t)g_save.seq_scale + e + (int32_t)NUM_SCALES) % (int32_t)NUM_SCALES);

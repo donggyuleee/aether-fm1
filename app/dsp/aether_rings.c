@@ -184,20 +184,21 @@ static float rings_voice_string(AetherRings *r,
     float hz = aether_midi_to_hz(v->smooth_note + vibr);
     float delay = aether_clampf(AETHER_DSP_RATE / hz, 6.0f, (float)(AETHER_RINGS_DELAY_LEN - 6));
 
-    /* Rings dispersion & curved bridge mapping from structure (0..1 -> -0.6..+0.7) */
-    float disp = (structure - 0.42f) * 1.15f;
-    float stretch_pt = disp > 0.0f ? disp * (2.0f - disp) * 0.38f : 0.0f;
-    float ap_gain = -0.55f * disp / (0.18f + aether_fabsf(disp));
-    float bridge_amt = disp < 0.0f ? (-disp) * (-disp) * 0.012f : 0.0f;
+    /* Rings dispersion & curved bridge mapping from structure (0..1 -> -0.8..+0.95) */
+    float disp = (structure - 0.42f) * 1.55f;
+    float stretch_pt = disp > 0.0f ? aether_clampf(disp * (2.0f - disp) * 0.46f, 0.0f, 0.46f) : 0.0f;
+    float ap_gain = -0.62f * disp / (0.14f + aether_fabsf(disp));
+    float bridge_amt = disp < 0.0f ? (-disp) * (-disp) * 0.028f : 0.0f;
 
-    /* Rings-style RT60 damping + 3-tap FIR brightness + gentle IIR LP */
-    float d_curve = damping * (2.0f - damping);
-    float fb = aether_clampf(0.950f + d_curve * 0.0488f, 0.940f, 0.9990f);
-    float br = aether_clampf(brightness * brightness, 0.03f, 0.92f);
-    float fir_b0 = fb * (0.28f + 0.60f * br);
-    float fir_b1 = fb * (0.72f - 0.60f * br) * 0.5f;
-    float lp_c = aether_clampf(0.10f + 0.70f * brightness * (0.4f + 0.6f * damping), 0.08f, 0.88f);
-    float comb_d = aether_clampf(delay * (0.10f + 0.40f * position), 3.0f, delay - 2.0f);
+    /* Wide musical RT60 damping: 5% = dry pizzicato pluck -> 98% = endless harp sustain */
+    float d_sqrt = aether_clampf(damping, 0.02f, 0.99f);
+    float d_curve = 1.0f - (1.0f - d_sqrt) * (1.0f - d_sqrt) * (1.0f - d_sqrt);
+    float fb = aether_clampf(0.840f + d_curve * 0.1592f, 0.840f, 0.9992f);
+    float br = aether_clampf(brightness * brightness, 0.01f, 0.96f);
+    float fir_b0 = fb * (0.20f + 0.72f * br);
+    float fir_b1 = fb * (0.80f - 0.72f * br) * 0.5f;
+    float lp_c = aether_clampf(0.04f + 0.88f * brightness * (0.35f + 0.65f * damping), 0.04f, 0.94f);
+    float comb_d = aether_clampf(delay * (0.06f + 0.44f * position), 3.0f, delay - 2.0f);
 
     const uint32_t mask = AETHER_RINGS_DELAY_LEN - 1u;
     float pk = 0.0f;
@@ -278,31 +279,31 @@ static float rings_voice_membrane(AetherRings *r,
     float det_semi = ((float)(v_idx & 1u) * 2.0f - 1.0f) * detune * 0.06f;
     float f0 = aether_clampf(aether_midi_to_hz(v->smooth_note + det_semi) / AETHER_DSP_RATE, 0.0020f, 0.25f);
 
-    /* Rings stiffness curve:
-     *   structure 0.00..0.30 -> negative stiffness (warm woody membrane / marimba!)
-     *   structure 0.30..0.50 -> near-harmonic (warm drum / singing bowl / kalimba!)
-     *   structure 0.50..1.00 -> stretched partials (glass plate / bell / chime!) */
+    /* Rings stiffness curve (wide expressive sweep):
+     *   structure 0.00..0.32 -> negative stiffness (deep woody tabla / marimba membrane!)
+     *   structure 0.32..0.50 -> near-harmonic (singing bowl / kalimba / warm drum!)
+     *   structure 0.50..1.00 -> stretched partials (glass plate / gamelan / bell!) */
     float stiffness;
-    if (structure < 0.35f) {
-        stiffness = (structure - 0.35f) * 0.55f; /* -0.19 .. 0.0 */
+    if (structure < 0.34f) {
+        stiffness = (structure - 0.34f) * 0.78f; /* -0.265 .. 0.0 */
     } else {
-        float s = (structure - 0.35f) * 1.538f;  /* 0 .. 1 */
-        stiffness = s * s * 0.72f;
+        float s = (structure - 0.34f) * 1.515f;  /* 0 .. 1 */
+        stiffness = s * s * 1.15f;
     }
 
-    /* Warm Q curve (Rings 4-decade damping feel, capped to avoid metallic ringing on membrane) */
-    float q_base = 35.0f * aether_exp2f(damping * 6.8f); /* 35 .. 3800 */
-    float br = aether_clampf(brightness, 0.02f, 0.92f);
-    float q_loss = br * (2.0f - br) * 0.76f + 0.18f;
+    /* Wide Q curve: low damping = tight dry drum hit, high damping = huge singing bowl */
+    float q_base = 10.0f * aether_exp2f(damping * 8.4f); /* 10 .. 3380 */
+    float br = aether_clampf(brightness, 0.01f, 0.96f);
+    float q_loss = br * (2.0f - br) * 0.82f + 0.14f;
 
     AetherCosOsc amp_osc;
-    aether_cos_osc_init(&amp_osc, 0.06f + position * 0.42f);
+    aether_cos_osc_init(&amp_osc, 0.04f + position * 0.45f);
 
     float harmonic = f0;
     float stretch = 1.0f;
     float q = q_base;
     float rolloff = 1.0f;
-    float rolloff_step = 0.62f + 0.30f * br;
+    float rolloff_step = 0.52f + 0.44f * br;
     uint8_t active_modes = 0u;
 
     for (uint8_t m = 0u; m < target_modes; ++m) {
@@ -380,11 +381,12 @@ static float rings_voice_sympathetic(AetherRings *r,
     float del_a = aether_clampf(AETHER_DSP_RATE / hz_a - 1.5f, 4.0f, (float)(AETHER_RINGS_DELAY_LEN - 5));
     float del_b = aether_clampf(AETHER_DSP_RATE / hz_b - 1.5f, 4.0f, (float)(AETHER_RINGS_DELAY_LEN - 5));
 
-    float d_curve = damping * (2.0f - damping);
-    float fb_a = aether_clampf(0.960f + d_curve * 0.0385f, 0.950f, 0.9990f);
-    float fb_b = aether_clampf(0.968f + d_curve * 0.0310f, 0.955f, 0.9992f); /* Sympathetic rings longer! */
-    float lp_c = aether_clampf(0.08f + 0.62f * brightness, 0.08f, 0.78f);
-    float couple = 0.045f + 0.075f * position;
+    float d_sqrt = aether_clampf(damping, 0.02f, 0.99f);
+    float d_curve = 1.0f - (1.0f - d_sqrt) * (1.0f - d_sqrt) * (1.0f - d_sqrt);
+    float fb_a = aether_clampf(0.860f + d_curve * 0.1390f, 0.860f, 0.9990f);
+    float fb_b = aether_clampf(0.880f + d_curve * 0.1192f, 0.880f, 0.9992f);
+    float lp_c = aether_clampf(0.05f + 0.82f * brightness, 0.05f, 0.88f);
+    float couple = 0.055f + 0.110f * position;
 
     const uint32_t mask = AETHER_RINGS_DELAY_LEN - 1u;
     float pk = 0.0f;
