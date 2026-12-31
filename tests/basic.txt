@@ -1,53 +1,77 @@
-# AETHER-1 fm1-base Host Simulator Verification Script
+# AETHER-1 v2.0 fm1-base Host Simulator Verification Script
 wait 600
 expect track 1
-expect page 3
+expect page 1
+expect scale 2
+expect root 9
 expect freeze 0
 expect play 0
-shot 01_clouds.png
+shot 01_rings_string.png
 
-# Play a key with velocity and pressure (APP_TOUCH) and record audio
+# Play 4-voice polyphonic chord on TR2 STRING and verify audio
 wav live_play.wav
-key 7 down 95 75
-wait 600
-key 7 up
+key 7 down 95 70
+wait 150
+key 11 down 90 60
+wait 150
+key 14 down 88 55
 wait 400
+key 7 up
+key 11 up
+key 14 up
+wait 300
 wavstop
 expect peak_db_min -35
 
-# Turn K1 on Clouds 1/3 -> increases Clouds Position
-turn K1 4
-wait 50
-expect dirty 1
-
-# Tap REC -> toggles Clouds FREEZE ON
-tap REC
-wait 100
-expect freeze 1
-shot 02_freeze.png
-tap REC
-wait 100
-expect freeze 0
-
-# Cycle through main UI pages and capture 240x240 TFT screenshots
-tap HOME
+# Switch to TR3 MEMBRA and check Rings 2/2 Voice page (ENV)
+turn SELECT 1
 wait 80
-expect page 0
-shot 03_mixer.png
-
-tap EDIT
-wait 80
-expect page 1
-shot 04_exciter.png
-
+expect track 2
 tap ENV
 wait 80
 expect page 2
-shot 05_resonator.png
+shot 02_rings_membra_voice.png
 
-tap SEQ
+# Turn ALGO -> changes Scale (DORIAN 2 -> LYDIAN 3) and PRESET -> changes Root (A 9 -> A# 10)
+turn ALGO 1
+wait 60
+expect scale 3
+expect dirty 1
+turn PRESET 1
+wait 60
+expect root 10
+
+# Test LFO 1/2 Basic Setup & LFO 2/2 Modulation Target Routing
+tap LFO
 wait 80
 expect page 7
+shot 03_lfo_basic.png
+tap LFO
+wait 80
+expect page 7
+turn K2 1
+turn K3 1
+wait 80
+expect lfo0_trk 3
+expect lfo0_dst 2
+shot 04_lfo_matrix.png
+
+# Test FX 1/4..4/4 and REC FREEZE
+tap FX
+wait 80
+expect page 3
+tap REC
+wait 80
+expect freeze 1
+shot 05_clouds_freeze.png
+tap REC
+wait 80
+expect freeze 0
+
+# Test SEQ 1/2 & 2/2 playback
+tap SEQ
+wait 80
+expect page 8
 tap PLAY
 wait 100
 expect play 1
@@ -59,30 +83,38 @@ expect peak_db_min -35
 tap PLAY
 wait 80
 expect play 0
+tap SEQ
+wait 80
+shot 07_seq_scale.png
 
+# Test SELECT -> 4-TRK MIX and GLO diagnostics
+turn SELECT 3
+wait 80
+expect track 5
+expect page 0
+shot 08_4trk_mix.png
 tap GLO
 wait 80
-expect page 8
-shot 07_global.png
+expect page 9
+shot 09_global.png
 
-# Switch preset, SAVE to Flash, REBOOT, and verify persistence
-turn PRESET 1
-wait 80
-expect preset 1
+# SAVE Base Setup to Flash, REBOOT, and verify Scale + Root + LFO routing persist!
 tap SAVE
 wait 80
 expect dirty 0
 expect store_writes 1
 reboot
 wait 600
-expect preset 1
+expect scale 3
+expect root 10
+expect lfo0_trk 3
 expect dirty 0
 
-# Test USB MIDI input on Ch 2 (Elements A) and CC 64 (Clouds Freeze)
-midi USB 91 45 64
+# Test USB MIDI input on Ch 4 (TR4 SYMPAT) and CC 64 (Clouds Freeze)
+midi USB 93 48 64
 wait 200
 midi USB B0 40 7F
 wait 80
 expect freeze 1
-midi USB 81 45 00
+midi USB 83 48 00
 wait 50

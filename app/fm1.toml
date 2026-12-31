@@ -5,7 +5,7 @@ usb_manufacturer = "AETHER"
 usb_product = "AETHER-1 FM-1"
 o2 = [
     "dsp/aether_drone.c",
-    "dsp/aether_elements.c",
+    "dsp/aether_rings.c",
     "dsp/aether_clouds.c",
     "dsp/aether_engine.c",
 ]
@@ -22,10 +22,10 @@ ble_diag = false
 companion = true
 
 # Metadata for firmware hubs & WebOTA installer
-tagline = "4-track ambient synth: Drone + Elements physical modeling + Clouds granular"
+tagline = "4-track ambient synth: Drone + 3x 4-voice Rings resonators + Clouds granular"
 repo = "https://github.com/dklee/aether-fm1"
 licence = "MIT"
-credits = "Inspired by Mutable Instruments Elements & Clouds (MIT, Emilie Gillet); built on fm1-base (MPL-2.0)"
+credits = "Inspired by Mutable Instruments Rings & Clouds (MIT, Emilie Gillet); built on fm1-base (MPL-2.0)"
 author = "dklee"
 description = "AETHER-1 transforms the M-VAVE FM-1 into a 4-track ambient instrument: Track 1 Harmonic Drone, Tracks 2-4 Elements-inspired physical modeling (Bow/Blow/Strike + Modal/String/Sympathetic), plus Master Filter, Stereo Delay, and Clouds granular reverb with Freeze."
 tags = ["synth"]

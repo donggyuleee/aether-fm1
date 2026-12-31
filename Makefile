@@ -1,5 +1,5 @@
 CC      := clang
-DSP_SRC := app/dsp/aether_drone.c app/dsp/aether_elements.c app/dsp/aether_clouds.c app/dsp/aether_engine.c
+DSP_SRC := app/dsp/aether_drone.c app/dsp/aether_rings.c app/dsp/aether_clouds.c app/dsp/aether_engine.c
 DSP_OBJ := $(patsubst app/dsp/%.c,build/%.o,$(DSP_SRC))
 
 # Strict FM-1 single-precision C99 flags: zero double allowed in DSP!
