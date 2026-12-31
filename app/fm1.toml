@@ -13,7 +13,6 @@ words = "words.tsv"
 
 # Dual-core 360 MHz DSP + packed 464 KB SRAM layout + lightweight own BLE MIDI stack
 ram_layout = "packed"
-stack_check = true
 cpu2 = true
 cpu2_fallback = true
 cpu2_stack = 4096
