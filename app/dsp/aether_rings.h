@@ -28,6 +28,7 @@ typedef enum {
 typedef struct {
     AetherRingsModel model;
     uint8_t polyphony;      /* 1, 2, or 4 voices */
+    int8_t transpose;       /* Semitone offset (e.g. -12 for Track 4 one octave down) */
     float structure;        /* 0..1: dispersion / modal stiffness / sympathetic interval */
     float brightness;       /* 0..1: exciter + resonator high-frequency energy */
     float damping;          /* 0..1: short percussive pluck .. lush long tail */

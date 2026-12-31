@@ -43,6 +43,7 @@ void aether_rings_init(AetherRings *r, uint32_t seed, AetherRingsModel default_m
 
     r->params.model = default_model;
     r->params.polyphony = 4u;
+    r->params.transpose = 0;
     r->params.structure = 0.35f;
     r->params.brightness = 0.48f;
     r->params.damping = 0.72f;
@@ -71,7 +72,7 @@ void aether_rings_note_on(AetherRings *r, float midi_note, float velocity) {
     r->next_voice = (uint8_t)((idx + 1u) % poly);
 
     AetherRingsVoice *v = &r->voice[idx];
-    float note = aether_clampf(midi_note, 36.0f, 96.0f);
+    float note = aether_clampf(midi_note + (float)r->params.transpose, 31.0f, 96.0f);
     float vel = aether_clampf(velocity, 0.10f, 1.0f);
     float f_norm = aether_clampf(aether_midi_to_hz(note) / AETHER_DSP_RATE, 0.0020f, 0.36f);
 
@@ -377,7 +378,7 @@ static float rings_voice_sympathetic(AetherRings *r,
 
     v->smooth_note += (v->midi_note - v->smooth_note) * 0.35f;
     float hz_a = aether_midi_to_hz(v->smooth_note + drift);
-    float hz_b = aether_midi_to_hz(aether_clampf(v->smooth_note + interval - drift * 0.8f, 36.0f, 96.0f));
+    float hz_b = aether_midi_to_hz(aether_clampf(v->smooth_note + interval - drift * 0.8f, 31.0f, 96.0f));
     float del_a = aether_clampf(AETHER_DSP_RATE / hz_a - 1.5f, 4.0f, (float)(AETHER_RINGS_DELAY_LEN - 5));
     float del_b = aether_clampf(AETHER_DSP_RATE / hz_b - 1.5f, 4.0f, (float)(AETHER_RINGS_DELAY_LEN - 5));
 

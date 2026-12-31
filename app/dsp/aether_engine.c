@@ -51,6 +51,7 @@ void aether_engine_load_base(AetherEngine *eng) {
     /* Track 2: Rings STRING (Plucked Acoustic / Harp Waveguide, 4-voice poly) */
     eng->rings[0].params.model = RINGS_MODEL_STRING;
     eng->rings[0].params.polyphony = 4u;
+    eng->rings[0].params.transpose = 0;
     eng->rings[0].params.structure = 0.45f;   /* Gentle harp dispersion */
     eng->rings[0].params.brightness = 0.50f;
     eng->rings[0].params.damping = 0.76f;
@@ -61,6 +62,7 @@ void aether_engine_load_base(AetherEngine *eng) {
     /* Track 3: Rings MEMBRANE (Warm Wooden Marimba / Membrane / Singing Bowl, 4-voice poly) */
     eng->rings[1].params.model = RINGS_MODEL_MEMBRANE;
     eng->rings[1].params.polyphony = 4u;
+    eng->rings[1].params.transpose = 0;
     eng->rings[1].params.structure = 0.28f;   /* Warm round membrane/marimba (zero harshness) */
     eng->rings[1].params.brightness = 0.44f;
     eng->rings[1].params.damping = 0.72f;
@@ -68,9 +70,10 @@ void aether_engine_load_base(AetherEngine *eng) {
     eng->rings[1].params.exciter_tone = 0.26f; /* Soft felt mallet */
     eng->rings[1].params.detune = 0.20f;
 
-    /* Track 4: Rings SYMPATHETIC (Coupled 8-String Chord Shimmer, 4-voice poly) */
+    /* Track 4: Rings SYMPATHETIC (Coupled 8-String Chord Shimmer, 4-voice poly, -1 OCTAVE default!) */
     eng->rings[2].params.model = RINGS_MODEL_SYMPATHETIC;
     eng->rings[2].params.polyphony = 4u;
+    eng->rings[2].params.transpose = -12;     /* Default one octave down (-12st) */
     eng->rings[2].params.structure = 0.60f;   /* Pure 5th sympathetic resonance */
     eng->rings[2].params.brightness = 0.48f;
     eng->rings[2].params.damping = 0.80f;
@@ -92,7 +95,7 @@ void aether_engine_load_base(AetherEngine *eng) {
     eng->clouds.params.reverb = 0.68f;
     eng->clouds.params.freeze = 0u;
 
-    /* 2 Assignable LFOs (gentle organic movement right out of the box) */
+    /* 4 Assignable LFOs (LFO 1 & 2 gently breathing, LFO 3 & 4 pre-routed ready to dial in!) */
     eng->lfo[0].rate = 0.24f;
     eng->lfo[0].shape = LFO_SHAPE_DRIFT;
     eng->lfo[0].depth = 0.25f;
@@ -104,6 +107,18 @@ void aether_engine_load_base(AetherEngine *eng) {
     eng->lfo[1].depth = 0.22f;
     eng->lfo[1].target_track = LFO_TRK_MASTER;
     eng->lfo[1].target_param = 1u; /* MASTER -> CLD POS */
+
+    eng->lfo[2].rate = 0.20f;
+    eng->lfo[2].shape = LFO_SHAPE_TRI;
+    eng->lfo[2].depth = 0.00f;     /* Ready on TR3 MEMBRA -> STRUCT */
+    eng->lfo[2].target_track = LFO_TRK_TR3;
+    eng->lfo[2].target_param = 0u;
+
+    eng->lfo[3].rate = 0.16f;
+    eng->lfo[3].shape = LFO_SHAPE_DRIFT;
+    eng->lfo[3].depth = 0.00f;     /* Ready on TR4 SYMPAT -> POS */
+    eng->lfo[3].target_track = LFO_TRK_TR4;
+    eng->lfo[3].target_param = 3u;
 }
 
 void aether_engine_set_single_core_fallback(AetherEngine *eng, uint8_t fallback) {

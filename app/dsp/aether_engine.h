@@ -9,7 +9,7 @@
 #include "aether_clouds.h"
 
 #define AETHER_NUM_TRACKS     4u
-#define AETHER_NUM_LFOS       2u
+#define AETHER_NUM_LFOS       4u
 #define AETHER_DELAY_LEN      16384u  /* 64 KB stereo 16-bit = 0.74s @ 22.05kHz */
 
 typedef enum {

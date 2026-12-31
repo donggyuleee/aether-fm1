@@ -91,7 +91,7 @@ static const char *const PITCH_MODE_NAMES[4] = {
 };
 
 /* ----------------------------------------------------- Persistent State --- */
-#define AETHER_MAGIC 0x41455433u /* "AET3" (v2.0 Rings + LFO Matrix + 14 Scales) */
+#define AETHER_MAGIC 0x41455434u /* "AET4" (v2.1 4-Slot LFO Matrix + TR4 -1 Octave) */
 
 typedef struct {
     uint8_t steps[16];      /* 0 = off, else MIDI note */
@@ -668,10 +668,11 @@ static void edit_knob(uint32_t k_idx, int32_t d) {
         break;
 
     case PAGE_LFO: {
-        AetherLfoParams *lp = &g_eng.lfo[ui.lfo_slot & 1u];
+        AetherLfoParams *lp = &g_eng.lfo[ui.lfo_slot & 3u];
         if (k_idx == 0u) {
-            ui.lfo_slot = (uint8_t)((ui.lfo_slot + 1u) & 1u);
-            app_say("LFO", ui.lfo_slot == 0u ? "SLOT 1" : "SLOT 2");
+            static const char *const SL[4] = { "SLOT 1", "SLOT 2", "SLOT 3", "SLOT 4" };
+            ui.lfo_slot = (uint8_t)(((int32_t)ui.lfo_slot + d + (int32_t)AETHER_NUM_LFOS) % (int32_t)AETHER_NUM_LFOS);
+            app_say("LFO", SL[ui.lfo_slot & 3u]);
         } else if (ui.subpage == 0u) {
             /* LFO 1/2: Basic LFO Setup (SLOT / RATE / SHAPE / DEPTH) */
             if (k_idx == 1u) {
@@ -1076,11 +1077,12 @@ static void get_knob_info(uint32_t k_idx, const char **lbl, char *val, float *no
         break;
 
     case PAGE_LFO: {
-        const AetherLfoParams *lp = &g_eng.lfo[ui.lfo_slot & 1u];
+        static const char *const SN[4] = { "LFO 1", "LFO 2", "LFO 3", "LFO 4" };
+        const AetherLfoParams *lp = &g_eng.lfo[ui.lfo_slot & 3u];
         if (k_idx == 0u) {
             *lbl = "SLOT";
-            *norm = ui.lfo_slot ? 1.0f : 0.5f;
-            text_cat(val, ui.lfo_slot == 0u ? "LFO 1" : "LFO 2");
+            *norm = (float)((ui.lfo_slot & 3u) + 1u) * 0.25f;
+            text_cat(val, SN[ui.lfo_slot & 3u]);
         } else if (ui.subpage == 0u) {
             if (k_idx == 1u) {
                 float hz = 0.04f * aether_exp2f(aether_clampf(lp->rate, 0.0f, 1.0f) * 7.64f);
@@ -1200,6 +1202,12 @@ static void draw_screen(void) {
         int_text(rp->polyphony, t);
         text_cat(sub, t);
         text_cat(sub, "V");
+        if (rp->transpose != 0) {
+            text_cat(sub, " ");
+            signed_text(rp->transpose / 12, t);
+            text_cat(sub, t);
+            text_cat(sub, "O");
+        }
         cv_text(112, 20, &FONT_XS, sub, C_GRAY);
     } else if (ui.track == 4u) {
         cv_text(112, 20, &FONT_XS, CLOUDS_MODE_NAMES[g_eng.clouds.params.mode], C_GRAY);
@@ -1236,26 +1244,28 @@ static void draw_screen(void) {
     /* Band 4 (160..212): Context Strip (LFO Matrix / SEQ Grid / GLO Diag / 27-Key Touch) */
     cv_begin(240, 52, C_BLACK);
     if (ui.page == PAGE_LFO) {
+        static const char *const LN[4] = { "L1:", "L2:", "L3:", "L4:" };
         for (uint32_t i = 0u; i < AETHER_NUM_LFOS; ++i) {
             const AetherLfoParams *lp = &g_eng.lfo[i];
-            int32_t ry = 4 + (int32_t)i * 24;
+            int32_t ry = 2 + (int32_t)i * 12;
             char line[32] = "";
-            text_cat(line, i == 0u ? "L1:" : "L2:");
+            text_cat(line, LN[i]);
             text_cat(line, LFO_TRK_SHORT[lp->target_track % LFO_TRK_COUNT]);
             if (lp->target_track != LFO_TRK_OFF) {
                 text_cat(line, " ");
                 text_cat(line, lfo_param_name(lp->target_track, lp->target_param));
             }
-            uint16_t tc = (i == (uint32_t)(ui.lfo_slot & 1u)) ? C_WHITE : C_GRAY;
-            cv_text(6, ry, &FONT_XS, line, tc);
+            uint16_t tc = (i == (uint32_t)(ui.lfo_slot & 3u)) ? C_WHITE : C_GRAY;
+            cv_text(6, ry, &FONT_T, line, tc);
 
             /* Live bipolar LFO bar on the right */
             int32_t bx = 148, bw = 84;
-            cv_rect(bx, ry + 2, bw, 10, C_LINE);
+            cv_rect(bx, ry + 2, bw, 8, C_LINE);
             int32_t mid = bx + bw / 2;
             int32_t dx = (int32_t)(g_eng.lfo_state[i].value * (float)(bw / 2 - 2));
-            if (dx >= 0) cv_rect(mid, ry + 3, dx > 1 ? dx : 2, 8, accent);
-            else         cv_rect(mid + dx, ry + 3, -dx, 8, accent);
+            uint16_t bc = (lp->depth > 0.01f && lp->target_track != LFO_TRK_OFF) ? accent : C_DIM;
+            if (dx >= 0) cv_rect(mid, ry + 3, dx > 1 ? dx : 2, 6, bc);
+            else         cv_rect(mid + dx, ry + 3, -dx, 6, bc);
         }
     } else if (ui.page == PAGE_SEQ) {
         uint8_t tr = ui.track < 4u ? ui.track : 1u;
@@ -1377,6 +1387,9 @@ int app_expect(const char *what, int *got) {
     else if (!strcmp(what, "two_cores")) *got = (int)g_two_cores;
     else if (!strcmp(what, "lfo0_trk"))  *got = (int)g_eng.lfo[0].target_track;
     else if (!strcmp(what, "lfo0_dst"))  *got = (int)g_eng.lfo[0].target_param;
+    else if (!strcmp(what, "lfo2_trk"))  *got = (int)g_eng.lfo[2].target_track;
+    else if (!strcmp(what, "lfo3_trk"))  *got = (int)g_eng.lfo[3].target_track;
+    else if (!strcmp(what, "tr4_trans")) *got = (int)g_eng.rings[2].params.transpose;
     else return 0;
     return 1;
 }
