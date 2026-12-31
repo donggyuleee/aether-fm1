@@ -504,8 +504,8 @@ void aether_clouds_process(AetherClouds *c, const float *in_l, const float *in_r
         }
     }
 
-    float wet_l[AETHER_MAX_BLOCK];
-    float wet_r[AETHER_MAX_BLOCK];
+    float *wet_l = c->scratch_wet_l;
+    float *wet_r = c->scratch_wet_r;
 
     if (c->params.mode == CLOUDS_MODE_GRANULAR) {
         clouds_process_granular(c, wet_l, wet_r, frames);

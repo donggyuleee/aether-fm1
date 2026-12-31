@@ -170,8 +170,8 @@ void aether_engine_render_core1(AetherEngine *eng, size_t dsp_frames) {
 void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *out_r, size_t dsp_frames) {
     if (dsp_frames > AETHER_MAX_BLOCK) dsp_frames = AETHER_MAX_BLOCK;
 
-    float drone_l[AETHER_MAX_BLOCK];
-    float drone_r[AETHER_MAX_BLOCK];
+    float *drone_l    = eng->scratch_drone_l;
+    float *drone_r    = eng->scratch_drone_r;
     if (eng->mix[0].mute) {
         aether_memset(drone_l, 0u, dsp_frames * sizeof(float));
         aether_memset(drone_r, 0u, dsp_frames * sizeof(float));
@@ -179,12 +179,12 @@ void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *o
         aether_drone_render(&eng->drone, drone_l, drone_r, dsp_frames);
     }
 
-    float dry_l[AETHER_MAX_BLOCK];
-    float dry_r[AETHER_MAX_BLOCK];
-    float del_send_l[AETHER_MAX_BLOCK];
-    float del_send_r[AETHER_MAX_BLOCK];
-    float cld_send_l[AETHER_MAX_BLOCK];
-    float cld_send_r[AETHER_MAX_BLOCK];
+    float *dry_l      = eng->scratch_dry_l;
+    float *dry_r      = eng->scratch_dry_r;
+    float *del_send_l = eng->scratch_del_l;
+    float *del_send_r = eng->scratch_del_r;
+    float *cld_send_l = eng->scratch_cld_in_l;
+    float *cld_send_r = eng->scratch_cld_in_r;
     aether_memset(dry_l, 0u, dsp_frames * sizeof(float));
     aether_memset(dry_r, 0u, dsp_frames * sizeof(float));
     aether_memset(del_send_l, 0u, dsp_frames * sizeof(float));
@@ -234,10 +234,10 @@ void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *o
     float d_lp = 0.12f + 0.75f * aether_clampf(eng->master.delay_tone, 0.0f, 1.0f);
     float d_mix = aether_clampf(eng->master.delay_mix, 0.0f, 1.0f);
 
-    float bus_l[AETHER_MAX_BLOCK];
-    float bus_r[AETHER_MAX_BLOCK];
-    float cld_in_l[AETHER_MAX_BLOCK];
-    float cld_in_r[AETHER_MAX_BLOCK];
+    float *bus_l    = dry_l;       /* reuse dry_l/r in-place after filtering */
+    float *bus_r    = dry_r;
+    float *cld_in_l = cld_send_l;  /* reuse cld_send_l/r in-place */
+    float *cld_in_r = cld_send_r;
 
     for (size_t i = 0; i < dsp_frames; ++i) {
         float fl = aether_svf_morph(&eng->master_svf_l, dry_l[i], eng->master.filter_morph);
@@ -267,8 +267,8 @@ void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *o
     }
 
     /* 3) Master Mutable Clouds (Granular + Diffuser + Dattorro Reverb) */
-    float cld_out_l[AETHER_MAX_BLOCK];
-    float cld_out_r[AETHER_MAX_BLOCK];
+    float *cld_out_l = eng->scratch_cld_out_l;
+    float *cld_out_r = eng->scratch_cld_out_r;
     aether_clouds_process(&eng->clouds, cld_in_l, cld_in_r, cld_out_l, cld_out_r, dsp_frames);
 
     float dw = aether_clampf(eng->clouds.params.dry_wet, 0.0f, 1.0f);

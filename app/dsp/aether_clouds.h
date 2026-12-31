@@ -86,6 +86,8 @@ typedef struct {
     AetherSvf fb_hp[2];
     float fb_l[AETHER_MAX_BLOCK];
     float fb_r[AETHER_MAX_BLOCK];
+    float scratch_wet_l[AETHER_MAX_BLOCK];
+    float scratch_wet_r[AETHER_MAX_BLOCK];
 
     /* Authentic Clouds 4-stage stereo Allpass Diffuser (8 KB) */
     float diff_buf[AETHER_CLOUDS_DIFFUSER_LEN];

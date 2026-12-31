@@ -359,11 +359,11 @@ static void elem_process_string(
 }
 
 void aether_elements_render(AetherElements *e, float *out_l, float *out_r, size_t frames) {
-    float excite_buf[AETHER_MAX_BLOCK];
-    float bow_strength_buf[AETHER_MAX_BLOCK];
-    float center_buf[AETHER_MAX_BLOCK];
-    float sides_buf[AETHER_MAX_BLOCK];
-    float mode_amp[AETHER_MAX_MODES];
+    float *excite_buf       = e->scratch_excite;
+    float *bow_strength_buf = e->scratch_bow_str;
+    float *center_buf       = e->scratch_center;
+    float *sides_buf        = e->scratch_sides;
+    float *mode_amp         = e->scratch_mode_amp;
 
     if (frames > AETHER_MAX_BLOCK) frames = AETHER_MAX_BLOCK;
     elem_render_exciter(e, excite_buf, bow_strength_buf, frames);

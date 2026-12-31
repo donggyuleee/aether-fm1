@@ -54,6 +54,18 @@ typedef struct {
     float core1_elem_l[3][AETHER_MAX_BLOCK];
     float core1_elem_r[3][AETHER_MAX_BLOCK];
 
+    /* Core 0 mix/FX scratch buffers (off IRQ stack -> keeps _sstack < 400 B!) */
+    float scratch_drone_l[AETHER_MAX_BLOCK];
+    float scratch_drone_r[AETHER_MAX_BLOCK];
+    float scratch_dry_l[AETHER_MAX_BLOCK];
+    float scratch_dry_r[AETHER_MAX_BLOCK];
+    float scratch_del_l[AETHER_MAX_BLOCK];
+    float scratch_del_r[AETHER_MAX_BLOCK];
+    float scratch_cld_in_l[AETHER_MAX_BLOCK];
+    float scratch_cld_in_r[AETHER_MAX_BLOCK];
+    float scratch_cld_out_l[AETHER_MAX_BLOCK];
+    float scratch_cld_out_r[AETHER_MAX_BLOCK];
+
     /* 32kHz -> 44.1kHz resampler state */
     float src_phase;
     float prev_l;

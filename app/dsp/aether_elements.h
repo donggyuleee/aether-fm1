@@ -98,6 +98,13 @@ typedef struct {
     /* DC blocker on voice output */
     float out_dc_x;
     float out_dc_y;
+
+    /* Per-voice scratch buffers (off stack -> keeps Core 1 stack < 300 B!) */
+    float scratch_excite[AETHER_MAX_BLOCK];
+    float scratch_bow_str[AETHER_MAX_BLOCK];
+    float scratch_center[AETHER_MAX_BLOCK];
+    float scratch_sides[AETHER_MAX_BLOCK];
+    float scratch_mode_amp[AETHER_MAX_MODES];
 } AetherElements;
 
 void aether_elements_init(AetherElements *e, uint32_t seed);
