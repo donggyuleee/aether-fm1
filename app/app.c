@@ -52,17 +52,39 @@ static const char *const CLOUDS_MODE_NAMES[CLOUDS_MODE_COUNT] = {
 static const char *const CLOUDS_QUAL_NAMES[CLOUDS_QUAL_COUNT] = {
     "16B ST", "16B MO", "8B ST", "8B MO"
 };
-static const uint8_t AMBIENT_SCALE[16] = {
-    57, 60, 62, 64, 67, 69, 71, 72, 74, 76, 79, 81, 64, 69, 72, 76 /* A Dorian / Aeolian */
+#define NUM_SCALES 8u
+typedef struct {
+    const char *name;
+    uint8_t count;
+    uint8_t deg[7];
+} ScaleDef;
+
+static const ScaleDef SCALES[NUM_SCALES] = {
+    { "MIN PENT", 5u, { 0, 3, 5, 7, 10, 0, 0 } },
+    { "MAJ PENT", 5u, { 0, 2, 4, 7, 9,  0, 0 } },
+    { "DORIAN",   7u, { 0, 2, 3, 5, 7,  9, 10 } },
+    { "LYDIAN",   7u, { 0, 2, 4, 6, 7,  9, 11 } },
+    { "HIRAJOSH", 5u, { 0, 2, 3, 7, 8,  0, 0 } },
+    { "IN-SEN",   5u, { 0, 1, 5, 7, 10, 0, 0 } },
+    { "SUS4 5TH", 4u, { 0, 5, 7, 10, 0, 0, 0 } },
+    { "AEOLIAN",  7u, { 0, 2, 3, 5, 7,  8, 10 } }
+};
+static const char *const ROOT_NAMES[12] = {
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+};
+static const char *const PITCH_MODE_NAMES[4] = {
+    "WALK", "1 OCT", "2 OCT", "3 OCT"
 };
 
 /* ----------------------------------------------------- Persistent State --- */
-#define AETHER_MAGIC 0x41455431u /* "AET1" */
+#define AETHER_MAGIC 0x41455432u /* "AET2" */
 
 typedef struct {
     uint8_t steps[16];      /* 0 = off, else MIDI note */
     uint8_t length;         /* 4..16 polyrhythmic loop length */
     uint8_t prob;           /* 0..100% trigger probability */
+    uint8_t pitch_rnd;      /* 0..100% real-time scale pitch randomization */
+    uint8_t pitch_mode;     /* 0 = WALK, 1 = 1 OCT, 2 = 2 OCT, 3 = 3 OCT */
 } SeqTrack;
 
 typedef struct {
@@ -73,7 +95,8 @@ typedef struct {
     uint8_t ble_off;        /* 0 = BLE on, 1 = off */
     uint8_t bpm;            /* 40..160 */
     uint8_t gen_auto;       /* B_ARP generative auto-trigger */
-    uint8_t reserved[2];
+    uint8_t seq_root;       /* 0..11 (C..B) */
+    uint8_t seq_scale;      /* 0..NUM_SCALES-1 */
     AetherDroneParams drone;
     AetherElemParams elem[3];
     AetherTrackMix mix[4];
@@ -88,6 +111,7 @@ static uint8_t g_dirty;
 /* ----------------------------------------------------- Sequencer State --- */
 static volatile uint8_t g_seq_playing;
 static volatile uint8_t g_seq_pos[4];
+static int8_t g_seq_walk[4];
 static uint32_t g_seq_sample_acc;
 static AetherRng g_seq_rng;
 static uint32_t g_gen_countdown;
@@ -166,28 +190,97 @@ void app_say(const char *a, const char *b) {
     }
 }
 
+/* ----------------------------------------------- Scale & Pitch Helpers --- */
+static uint8_t scale_note_at(int32_t base_oct_c, int32_t deg_idx) {
+    const ScaleDef *sc = &SCALES[g_save.seq_scale % NUM_SCALES];
+    int32_t cnt = (int32_t)sc->count;
+    int32_t oct = deg_idx / cnt;
+    int32_t rem = deg_idx % cnt;
+    if (rem < 0) { rem += cnt; oct--; }
+    int32_t note = base_oct_c + (int32_t)(g_save.seq_root % 12u) + oct * 12 + (int32_t)sc->deg[rem];
+    if (note < 28) note = 28;
+    if (note > 96) note = 96;
+    return (uint8_t)note;
+}
+
+static uint8_t quantize_to_scale(uint8_t midi) {
+    const ScaleDef *sc = &SCALES[g_save.seq_scale % NUM_SCALES];
+    int32_t root = (int32_t)(g_save.seq_root % 12u);
+    int32_t rel = ((int32_t)midi - root) % 12;
+    if (rel < 0) rel += 12;
+    int32_t best_diff = 12;
+    int32_t best_deg = 0;
+    for (uint8_t i = 0; i < sc->count; ++i) {
+        int32_t d = (int32_t)sc->deg[i] - rel;
+        if (d > 6) d -= 12;
+        if (d < -6) d += 12;
+        int32_t ad = d < 0 ? -d : d;
+        if (ad < best_diff) { best_diff = ad; best_deg = d; }
+    }
+    int32_t out = (int32_t)midi + best_deg;
+    if (out < 28) out += 12;
+    if (out > 96) out -= 12;
+    return (uint8_t)out;
+}
+
+static uint8_t seq_resolve_note(uint8_t t, uint8_t stored_note) {
+    const ScaleDef *sc = &SCALES[g_save.seq_scale % NUM_SCALES];
+    uint8_t rnd = g_save.seq[t].pitch_rnd;
+    if (rnd == 0u || (aether_rng_u32(&g_seq_rng) % 100u) >= rnd) {
+        return quantize_to_scale(stored_note);
+    }
+    int32_t base_c = (t == 0u) ? 36 : ((t == 2u) ? 48 : 60);
+    uint8_t mode = g_save.seq[t].pitch_mode & 3u;
+    int32_t cnt = (int32_t)sc->count;
+    if (mode == 0u) {
+        /* WALK: smooth melodic step (-2, -1, +1, +2 degrees) within 2 octaves */
+        static const int8_t STEPS[4] = { -2, -1, 1, 2 };
+        int32_t span = cnt * 2;
+        int32_t next = (int32_t)g_seq_walk[t] + (int32_t)STEPS[aether_rng_u32(&g_seq_rng) & 3u];
+        if (next < 0) next = -next;
+        if (next >= span) next = span * 2 - 2 - next;
+        if (next < 0) next = 0;
+        g_seq_walk[t] = (int8_t)next;
+        return scale_note_at(base_c, next);
+    }
+    int32_t octs = (int32_t)mode; /* 1, 2, or 3 octaves */
+    if (mode == 3u && base_c >= 60) base_c = 48;
+    int32_t deg = (int32_t)(aether_rng_u32(&g_seq_rng) % (uint32_t)(cnt * octs));
+    return scale_note_at(base_c, deg);
+}
+
 /* ----------------------------------------------------- Curated Presets --- */
 static void seq_load_ambient_defaults(void) {
     aether_memset(g_save.seq, 0u, sizeof(g_save.seq));
-    /* Track 1 Drone: slow 16-step root anchor */
+    g_save.seq_root = 9u;  /* A */
+    g_save.seq_scale = 2u; /* DORIAN */
+    /* Track 1 Drone: slow 16-step root anchor (steady by default) */
     g_save.seq[0].length = 16u;
     g_save.seq[0].prob = 100u;
+    g_save.seq[0].pitch_rnd = 0u;
+    g_save.seq[0].pitch_mode = 0u;
     g_save.seq[0].steps[0] = 45u;  /* A2 */
     g_save.seq[0].steps[8] = 41u;  /* F2 */
-    /* Track 2 Modal Bowls: sparse 13-step polyrhythm */
+    /* Track 2 Modal Bowls: sparse 13-step polyrhythm with gentle scale walk */
     g_save.seq[1].length = 13u;
     g_save.seq[1].prob = 75u;
+    g_save.seq[1].pitch_rnd = 35u;
+    g_save.seq[1].pitch_mode = 0u; /* WALK */
     g_save.seq[1].steps[0] = 69u;  /* A4 */
     g_save.seq[1].steps[5] = 76u;  /* E5 */
     g_save.seq[1].steps[9] = 72u;  /* C5 */
     /* Track 3 Bowed String: slow 15-step counter-melody */
     g_save.seq[2].length = 15u;
     g_save.seq[2].prob = 68u;
+    g_save.seq[2].pitch_rnd = 25u;
+    g_save.seq[2].pitch_mode = 0u; /* WALK */
     g_save.seq[2].steps[2] = 57u;  /* A3 */
     g_save.seq[2].steps[10] = 64u; /* E4 */
     /* Track 4 Sympathetic Harp: gentle 11-step chimes */
     g_save.seq[3].length = 11u;
     g_save.seq[3].prob = 72u;
+    g_save.seq[3].pitch_rnd = 40u;
+    g_save.seq[3].pitch_mode = 2u; /* 2 OCT */
     g_save.seq[3].steps[3] = 64u;  /* E4 */
     g_save.seq[3].steps[7] = 71u;  /* B4 */
     g_save.seq[3].steps[10] = 74u; /* D5 */
@@ -279,6 +372,7 @@ static void state_load(void) {
         g_save.magic == AETHER_MAGIC &&
         g_save.octave >= -2 && g_save.octave <= 2 &&
         g_save.bpm >= 40u && g_save.bpm <= 160u &&
+        g_save.seq_root < 12u && g_save.seq_scale < NUM_SCALES &&
         g_save.preset < NUM_PRESETS) {
         sync_save_to_engine();
     } else {
@@ -328,11 +422,13 @@ static void handle_midi_in(void) {
 }
 
 static void tick_sequencer(uint32_t out_frames) {
-    /* Optional generative ambient auto-seeder (B_ARP) */
+    /* Optional generative ambient auto-seeder (B_ARP) follows active ROOT + SCALE */
     if (g_save.gen_auto) {
         if (g_gen_countdown <= out_frames) {
+            const ScaleDef *sc = &SCALES[g_save.seq_scale % NUM_SCALES];
             uint8_t trk = (uint8_t)(1u + (aether_rng_u32(&g_seq_rng) % 3u));
-            uint8_t note = AMBIENT_SCALE[aether_rng_u32(&g_seq_rng) & 15u];
+            int32_t deg = (int32_t)(aether_rng_u32(&g_seq_rng) % (uint32_t)(sc->count * 2u));
+            uint8_t note = scale_note_at(57, deg);
             float vel = 0.55f + 0.35f * aether_rng_unit(&g_seq_rng);
             aether_engine_note_on(&g_eng, trk, (float)note, vel);
             /* Next trigger in 1.2s .. 3.4s */
@@ -357,8 +453,9 @@ static void tick_sequencer(uint32_t out_frames) {
             if (note > 0u) {
                 uint32_t roll = aether_rng_u32(&g_seq_rng) % 100u;
                 if (roll < g_save.seq[t].prob) {
+                    uint8_t play_note = seq_resolve_note(t, note);
                     float vel = 0.65f + 0.25f * aether_rng_unit(&g_seq_rng);
-                    aether_engine_note_on(&g_eng, t, (float)note, vel);
+                    aether_engine_note_on(&g_eng, t, (float)play_note, vel);
                 }
             } else if (t > 0u) {
                 aether_engine_note_off(&g_eng, t);
@@ -539,23 +636,47 @@ static void edit_knob(uint32_t k_idx, int32_t d) {
         }
         break;
     case PAGE_SEQ:
-        if (k_idx == 0u) {
-            g_save.bpm = (uint8_t)clamp((int32_t)g_save.bpm + d * 2, 40, 160);
-            g_dirty = 1u;
-        } else if (k_idx == 1u) {
-            g_save.seq[t].prob = (uint8_t)clamp((int32_t)g_save.seq[t].prob + d * 5, 0, 100);
-            g_dirty = 1u;
-        } else if (k_idx == 2u) {
-            g_save.seq[t].length = (uint8_t)clamp((int32_t)g_save.seq[t].length + d, 4, 16);
-            g_dirty = 1u;
-        } else {
-            /* Randomize gentle ambient pattern for active track */
-            for (int s = 0; s < 16; ++s) {
-                uint32_t r = aether_rng_u32(&g_seq_rng);
-                g_save.seq[t].steps[s] = (r % 5u == 0u) ? AMBIENT_SCALE[r & 15u] : 0u;
+        if (ui.subpage == 0u) {
+            if (k_idx == 0u) {
+                g_save.bpm = (uint8_t)clamp((int32_t)g_save.bpm + d * 2, 40, 160);
+                g_dirty = 1u;
+            } else if (k_idx == 1u) {
+                g_save.seq[t].prob = (uint8_t)clamp((int32_t)g_save.seq[t].prob + d * 5, 0, 100);
+                g_dirty = 1u;
+            } else if (k_idx == 2u) {
+                g_save.seq[t].length = (uint8_t)clamp((int32_t)g_save.seq[t].length + d, 4, 16);
+                g_dirty = 1u;
+            } else {
+                /* Randomize gentle ambient pattern in active ROOT + SCALE */
+                const ScaleDef *sc = &SCALES[g_save.seq_scale % NUM_SCALES];
+                int32_t base_c = (t == 0u) ? 36 : ((t == 2u) ? 48 : 60);
+                for (int s = 0; s < 16; ++s) {
+                    uint32_t r = aether_rng_u32(&g_seq_rng);
+                    g_save.seq[t].steps[s] = (r % 5u == 0u)
+                        ? scale_note_at(base_c, (int32_t)(r % (uint32_t)(sc->count * 2u)))
+                        : 0u;
+                }
+                g_dirty = 1u;
+                app_say("SEQ", "RANDOMIZED");
             }
-            g_dirty = 1u;
-            app_say("SEQ", "RANDOMIZED");
+        } else {
+            /* SEQ 2/2: Scale & Real-Time Pitch Drift (Marbles / Turing Machine style) */
+            if (k_idx == 0u) {
+                g_save.seq_root = (uint8_t)(((int32_t)g_save.seq_root + d + 12) % 12);
+                g_dirty = 1u;
+                app_say("ROOT", ROOT_NAMES[g_save.seq_root]);
+            } else if (k_idx == 1u) {
+                g_save.seq_scale = (uint8_t)(((int32_t)g_save.seq_scale + d + (int32_t)NUM_SCALES) % (int32_t)NUM_SCALES);
+                g_dirty = 1u;
+                app_say("SCALE", SCALES[g_save.seq_scale].name);
+            } else if (k_idx == 2u) {
+                g_save.seq[t].pitch_rnd = (uint8_t)clamp((int32_t)g_save.seq[t].pitch_rnd + d * 5, 0, 100);
+                g_dirty = 1u;
+            } else {
+                g_save.seq[t].pitch_mode = (uint8_t)(((int32_t)g_save.seq[t].pitch_mode + d + 4) % 4);
+                g_dirty = 1u;
+                app_say("PITCH", PITCH_MODE_NAMES[g_save.seq[t].pitch_mode]);
+            }
         }
         break;
     case PAGE_GLOBAL:
@@ -587,13 +708,14 @@ static void handle_input(void) {
     touch_poll();
     keys = touch_keys();
 
-    /* 27 Keys: on SEQ page, white keys toggle steps; otherwise play active track with velocity & pressure */
+    /* 27 Keys: on SEQ page, white keys toggle steps in active ROOT + SCALE; otherwise play active track */
     if (ui.page == PAGE_SEQ) {
         uint8_t t = ui.track < 4u ? ui.track : 1u;
+        int32_t base_c = (t == 0u) ? 36 : ((t == 2u) ? 48 : 60);
         for (uint32_t s = 0; s < 16u; ++s) {
             uint32_t bit = 1u << WK[s];
             if ((keys & bit) && !(ui.keys & bit)) {
-                g_save.seq[t].steps[s] = g_save.seq[t].steps[s] ? 0u : AMBIENT_SCALE[s];
+                g_save.seq[t].steps[s] = g_save.seq[t].steps[s] ? 0u : scale_note_at(base_c, (int32_t)(s % 10u));
                 g_dirty = 1u;
                 ui.redraw = 1u;
             }
@@ -651,6 +773,7 @@ static void handle_input(void) {
         } else if (k == B_LFO) {
             ui.page = PAGE_DRIFT;
         } else if (k == B_SEQ) {
+            ui.subpage = (ui.page == PAGE_SEQ) ? (uint8_t)(ui.subpage ^ 1u) : 0u;
             ui.page = PAGE_SEQ;
         } else if (k == B_GLO) {
             ui.page = PAGE_GLOBAL;
@@ -895,10 +1018,17 @@ static void get_knob_info(uint32_t k_idx, const char **lbl, char *val, float *no
         else { *lbl = "MORPH"; *norm = g_eng.master.filter_morph; text_cat(val, *norm < 0.33f ? "LP" : (*norm < 0.66f ? "BP" : "HP")); }
         break;
     case PAGE_SEQ:
-        if (k_idx == 0u) { *lbl = "BPM"; *norm = (float)(g_save.bpm - 40u) * (1.0f / 120.0f); int_text(g_save.bpm, val); }
-        else if (k_idx == 1u) { *lbl = "PROB"; *norm = (float)g_save.seq[t].prob * 0.01f; int_text(g_save.seq[t].prob, val); text_cat(val, "%"); }
-        else if (k_idx == 2u) { *lbl = "STEPS"; *norm = (float)g_save.seq[t].length * (1.0f / 16.0f); int_text(g_save.seq[t].length, val); }
-        else { *lbl = "SEED"; *norm = 0.5f; text_cat(val, "TURN"); }
+        if (ui.subpage == 0u) {
+            if (k_idx == 0u) { *lbl = "BPM"; *norm = (float)(g_save.bpm - 40u) * (1.0f / 120.0f); int_text(g_save.bpm, val); }
+            else if (k_idx == 1u) { *lbl = "PROB"; *norm = (float)g_save.seq[t].prob * 0.01f; int_text(g_save.seq[t].prob, val); text_cat(val, "%"); }
+            else if (k_idx == 2u) { *lbl = "STEPS"; *norm = (float)g_save.seq[t].length * (1.0f / 16.0f); int_text(g_save.seq[t].length, val); }
+            else { *lbl = "SEED"; *norm = 0.5f; text_cat(val, "TURN"); }
+        } else {
+            if (k_idx == 0u) { *lbl = "ROOT"; *norm = (float)g_save.seq_root * (1.0f / 11.0f); text_cat(val, ROOT_NAMES[g_save.seq_root % 12u]); }
+            else if (k_idx == 1u) { *lbl = "SCALE"; *norm = (float)g_save.seq_scale * (1.0f / (float)(NUM_SCALES - 1u)); text_cat(val, SCALES[g_save.seq_scale % NUM_SCALES].name); }
+            else if (k_idx == 2u) { *lbl = "P-RND"; *norm = (float)g_save.seq[t].pitch_rnd * 0.01f; int_text(g_save.seq[t].pitch_rnd, val); text_cat(val, "%"); }
+            else { *lbl = "RANGE"; *norm = (float)(g_save.seq[t].pitch_mode & 3u) * 0.333f; text_cat(val, PITCH_MODE_NAMES[g_save.seq[t].pitch_mode & 3u]); }
+        }
         break;
     case PAGE_GLOBAL:
         if (k_idx == 0u) { *lbl = "THEME"; *norm = (float)g_save.theme * 0.25f; text_cat(val, PALETTES[g_save.theme % NPALETTES].name); }
@@ -954,7 +1084,11 @@ static void draw_screen(void) {
     cv_rect(6, 4, 98, 22, accent);
     cv_text(12, 9, &FONT_XS, TRACK_NAMES[ui.track], C_BLACK);
 
-    cv_text(112, 6, &FONT_XS, PAGE_TITLE[ui.page], C_WHITE);
+    if (ui.page == PAGE_SEQ) {
+        cv_text(112, 6, &FONT_XS, ui.subpage == 0u ? "SEQ 1/2" : "SEQ 2/2", C_WHITE);
+    } else {
+        cv_text(112, 6, &FONT_XS, PAGE_TITLE[ui.page], C_WHITE);
+    }
     if (ui.track == 0u)      cv_text(112, 20, &FONT_XS, DRONE_ALGO_NAMES[g_eng.drone.params.algo], C_GRAY);
     else if (ui.track <= 3u) cv_text(112, 20, &FONT_XS, ELEM_MODEL_NAMES[g_eng.elem[ui.track - 1u].params.model], C_GRAY);
     else if (ui.track == 4u) cv_text(112, 20, &FONT_XS, CLOUDS_MODE_NAMES[g_eng.clouds.params.mode], C_GRAY);
@@ -985,7 +1119,16 @@ static void draw_screen(void) {
     cv_begin(240, 52, C_BLACK);
     if (ui.page == PAGE_SEQ) {
         uint8_t tr = ui.track < 4u ? ui.track : 1u;
-        cv_text(6, 2, &FONT_XS, "16-STEP AMBIENT GRID (WHITE KEYS)", C_GRAY);
+        char sq_hdr[36] = "";
+        text_cat(sq_hdr, ROOT_NAMES[g_save.seq_root % 12u]);
+        text_cat(sq_hdr, " ");
+        text_cat(sq_hdr, SCALES[g_save.seq_scale % NUM_SCALES].name);
+        text_cat(sq_hdr, "  RND ");
+        int_text(g_save.seq[tr].pitch_rnd, t);
+        text_cat(sq_hdr, t);
+        text_cat(sq_hdr, "% ");
+        text_cat(sq_hdr, PITCH_MODE_NAMES[g_save.seq[tr].pitch_mode & 3u]);
+        cv_text(6, 2, &FONT_XS, sq_hdr, C_GRAY);
         for (uint32_t s = 0; s < 16u; ++s) {
             int32_t sx = 4 + (int32_t)s * 14 + (s / 4u) * 2;
             uint16_t col = C_LINE;
