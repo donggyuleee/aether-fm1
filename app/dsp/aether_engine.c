@@ -97,7 +97,7 @@ void aether_engine_load_base(AetherEngine *eng) {
 
     /* 4 Assignable LFOs (LFO 1 & 2 gently breathing, LFO 3 & 4 pre-routed ready to dial in!) */
     eng->lfo[0].rate = 0.24f;
-    eng->lfo[0].shape = LFO_SHAPE_DRIFT;
+    eng->lfo[0].shape = LFO_SHAPE_SMOOTH;
     eng->lfo[0].depth = 0.25f;
     eng->lfo[0].target_track = LFO_TRK_TR2;
     eng->lfo[0].target_param = 1u; /* TR2 STRING -> BRIGHT */
@@ -115,10 +115,16 @@ void aether_engine_load_base(AetherEngine *eng) {
     eng->lfo[2].target_param = 0u;
 
     eng->lfo[3].rate = 0.16f;
-    eng->lfo[3].shape = LFO_SHAPE_DRIFT;
+    eng->lfo[3].shape = LFO_SHAPE_SMOOTH;
     eng->lfo[3].depth = 0.00f;     /* Ready on TR4 SYMPAT -> POS */
     eng->lfo[3].target_track = LFO_TRK_TR4;
     eng->lfo[3].target_param = 3u;
+
+    for (uint32_t i = 0u; i < AETHER_NUM_LFOS; ++i) {
+        eng->lfo_state[i].sh_val = 0.0f;
+        eng->lfo_state[i].sh_target = aether_rng_bipolar(&eng->lfo_rng);
+        eng->lfo_state[i].smooth_val = 0.0f;
+    }
 }
 
 void aether_engine_set_single_core_fallback(AetherEngine *eng, uint8_t fallback) {
@@ -167,8 +173,15 @@ void aether_engine_tick_lfos(AetherEngine *eng, size_t dsp_frames) {
         st->phase += hz * dt;
         if (st->phase >= 1.0f) {
             st->phase -= 1.0f;
-            st->sh_val = aether_rng_bipolar(&eng->lfo_rng);
-            st->sh_target = aether_rng_bipolar(&eng->lfo_rng);
+            /* Seamless handoff: previous target becomes new start (ZERO discontinuity!) */
+            st->sh_val = st->sh_target;
+            if ((lp->shape % LFO_SHAPE_COUNT) == LFO_SHAPE_DRIFT) {
+                /* Organic bounded Brownian random walk */
+                float step = aether_rng_bipolar(&eng->lfo_rng) * 0.65f;
+                st->sh_target = aether_clampf(st->sh_val * 0.78f + step, -1.0f, 1.0f);
+            } else {
+                st->sh_target = aether_rng_bipolar(&eng->lfo_rng);
+            }
         }
 
         float raw = 0.0f;
@@ -182,16 +195,28 @@ void aether_engine_tick_lfos(AetherEngine *eng, size_t dsp_frames) {
         case LFO_SHAPE_SAW:
             raw = 2.0f * st->phase - 1.0f;
             break;
-        case LFO_SHAPE_SH:
+        case LFO_SHAPE_RND:
             raw = st->sh_val;
             break;
-        default: { /* LFO_SHAPE_DRIFT: smooth organic interpolation */
+        case LFO_SHAPE_SMOOTH: {
+            /* C1-continuous cosine ease between random targets + liquid analog slew */
+            float u = 0.5f - 0.5f * aether_cos_turn(st->phase * 0.5f);
+            float tgt = aether_lerpf(st->sh_val, st->sh_target, u);
+            float slew = aether_clampf(hz * dt * 10.0f + 0.08f, 0.08f, 0.65f);
+            st->smooth_val += slew * (tgt - st->smooth_val);
+            raw = st->smooth_val;
+            break;
+        }
+        default: { /* LFO_SHAPE_DRIFT: ultra-liquid organic wandering random */
             float s = st->phase * st->phase * (3.0f - 2.0f * st->phase);
-            raw = aether_lerpf(st->sh_val, st->sh_target, s);
+            float tgt = aether_lerpf(st->sh_val, st->sh_target, s);
+            float slew = aether_clampf(hz * dt * 5.0f + 0.04f, 0.04f, 0.40f);
+            st->smooth_val += slew * (tgt - st->smooth_val);
+            raw = st->smooth_val;
             break;
         }
         }
-        st->value = raw;
+        st->value = aether_clampf(raw, -1.0f, 1.0f);
 
         float amt = raw * aether_clampf(lp->depth, 0.0f, 1.0f) * 0.45f;
         uint8_t tt = lp->target_track;

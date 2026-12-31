@@ -51,7 +51,7 @@ static const char *const CLOUDS_QUAL_NAMES[CLOUDS_QUAL_COUNT] = {
     "16B ST", "16B MO", "8B ST", "8B MO"
 };
 static const char *const LFO_SHAPE_NAMES[LFO_SHAPE_COUNT] = {
-    "SINE", "TRI", "SAW", "S&H", "DRIFT"
+    "SINE", "TRI", "SAW", "RND", "SMOOTH", "DRIFT"
 };
 static const char *const LFO_TRK_NAMES[LFO_TRK_COUNT] = {
     "OFF", "TR1 DRN", "TR2 STR", "TR3 MEM", "TR4 SYM", "MASTER"
@@ -1091,7 +1091,7 @@ static void get_knob_info(uint32_t k_idx, const char **lbl, char *val, float *no
                 hz_text(hz, val);
             } else if (k_idx == 2u) {
                 *lbl = "SHAPE";
-                *norm = (float)lp->shape * 0.25f;
+                *norm = (float)(lp->shape % LFO_SHAPE_COUNT) * (1.0f / (float)(LFO_SHAPE_COUNT - 1u));
                 text_cat(val, LFO_SHAPE_NAMES[lp->shape % LFO_SHAPE_COUNT]);
             } else {
                 *lbl = "DEPTH";

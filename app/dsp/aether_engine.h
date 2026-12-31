@@ -16,9 +16,10 @@ typedef enum {
     LFO_SHAPE_SINE = 0,
     LFO_SHAPE_TRI = 1,
     LFO_SHAPE_SAW = 2,
-    LFO_SHAPE_SH = 3,
-    LFO_SHAPE_DRIFT = 4,
-    LFO_SHAPE_COUNT = 5
+    LFO_SHAPE_RND = 3,      /* Stepped random (Sample & Hold) */
+    LFO_SHAPE_SMOOTH = 4,   /* True C1-continuous smooth random glide */
+    LFO_SHAPE_DRIFT = 5,    /* Organic wandering Brownian drift */
+    LFO_SHAPE_COUNT = 6
 } AetherLfoShape;
 
 typedef enum {
@@ -43,6 +44,7 @@ typedef struct {
     float phase;
     float sh_val;
     float sh_target;
+    float smooth_val;
     float value;            /* Live bipolar value (-1..+1) for UI meter */
 } AetherLfoState;
 
