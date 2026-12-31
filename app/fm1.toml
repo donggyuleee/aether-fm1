@@ -9,7 +9,6 @@ o2 = [
     "dsp/aether_clouds.c",
     "dsp/aether_engine.c",
 ]
-o2_cflags = ["-Iapp/dsp"]
 words = "words.tsv"
 
 # Dual-core 360 MHz DSP + packed 464 KB SRAM layout + lightweight own BLE MIDI stack

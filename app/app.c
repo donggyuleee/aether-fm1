@@ -8,7 +8,6 @@
 
 #include "fastmath.h"
 #include "dsp/aether_engine.h"
-#include <string.h>
 
 /* ---------------------------------------------------------- Engine & Pool --- */
 static AetherEngine g_eng PLAT_POOL;          /* ~282 KB in .pool / packed SRAM */
@@ -169,7 +168,7 @@ void app_say(const char *a, const char *b) {
 
 /* ----------------------------------------------------- Curated Presets --- */
 static void seq_load_ambient_defaults(void) {
-    memset(g_save.seq, 0, sizeof(g_save.seq));
+    aether_memset(g_save.seq, 0u, sizeof(g_save.seq));
     /* Track 1 Drone: slow 16-step root anchor */
     g_save.seq[0].length = 16u;
     g_save.seq[0].prob = 100u;
@@ -263,7 +262,7 @@ static void apply_factory_preset(uint8_t idx) {
 }
 
 static void state_defaults(void) {
-    memset(&g_save, 0, sizeof(g_save));
+    aether_memset(&g_save, 0u, sizeof(g_save));
     g_save.magic = AETHER_MAGIC;
     g_save.octave = 0;
     g_save.preset = 0u;

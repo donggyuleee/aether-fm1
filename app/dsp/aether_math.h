@@ -14,6 +14,12 @@
 #define AETHER_TWO_PI      6.28318530f
 #define AETHER_MAX_BLOCK   128u
 
+/* Freestanding byte fill (pi32v2 bare-metal has no <string.h>). */
+static inline void aether_memset(void *dst, uint8_t val, size_t n) {
+    uint8_t *p = (uint8_t *)dst;
+    while (n--) *p++ = val;
+}
+
 static inline float aether_clampf(float x, float lo, float hi) {
     return x < lo ? lo : (x > hi ? hi : x);
 }

@@ -1,10 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * AETHER-1 — Top-level 4-Track + Master Filter/Delay/Clouds Engine */
 #include "aether_engine.h"
-#include <string.h>
 
 void aether_engine_init(AetherEngine *eng) {
-    memset(eng, 0, sizeof(*eng));
+    aether_memset(eng, 0u, sizeof(*eng));
 
     aether_drone_init(&eng->drone);
     aether_elements_init(&eng->elem[0], 0x1101A37Eu);
@@ -160,8 +159,8 @@ void aether_engine_render_core1(AetherEngine *eng, size_t dsp_frames) {
     if (dsp_frames > AETHER_MAX_BLOCK) dsp_frames = AETHER_MAX_BLOCK;
     for (int t = 0; t < 3; ++t) {
         if (eng->mix[t + 1].mute) {
-            memset(eng->core1_elem_l[t], 0, dsp_frames * sizeof(float));
-            memset(eng->core1_elem_r[t], 0, dsp_frames * sizeof(float));
+            aether_memset(eng->core1_elem_l[t], 0u, dsp_frames * sizeof(float));
+            aether_memset(eng->core1_elem_r[t], 0u, dsp_frames * sizeof(float));
         } else {
             aether_elements_render(&eng->elem[t], eng->core1_elem_l[t], eng->core1_elem_r[t], dsp_frames);
         }
@@ -174,8 +173,8 @@ void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *o
     float drone_l[AETHER_MAX_BLOCK];
     float drone_r[AETHER_MAX_BLOCK];
     if (eng->mix[0].mute) {
-        memset(drone_l, 0, dsp_frames * sizeof(float));
-        memset(drone_r, 0, dsp_frames * sizeof(float));
+        aether_memset(drone_l, 0u, dsp_frames * sizeof(float));
+        aether_memset(drone_r, 0u, dsp_frames * sizeof(float));
     } else {
         aether_drone_render(&eng->drone, drone_l, drone_r, dsp_frames);
     }
@@ -186,12 +185,12 @@ void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *o
     float del_send_r[AETHER_MAX_BLOCK];
     float cld_send_l[AETHER_MAX_BLOCK];
     float cld_send_r[AETHER_MAX_BLOCK];
-    memset(dry_l, 0, dsp_frames * sizeof(float));
-    memset(dry_r, 0, dsp_frames * sizeof(float));
-    memset(del_send_l, 0, dsp_frames * sizeof(float));
-    memset(del_send_r, 0, dsp_frames * sizeof(float));
-    memset(cld_send_l, 0, dsp_frames * sizeof(float));
-    memset(cld_send_r, 0, dsp_frames * sizeof(float));
+    aether_memset(dry_l, 0u, dsp_frames * sizeof(float));
+    aether_memset(dry_r, 0u, dsp_frames * sizeof(float));
+    aether_memset(del_send_l, 0u, dsp_frames * sizeof(float));
+    aether_memset(del_send_r, 0u, dsp_frames * sizeof(float));
+    aether_memset(cld_send_l, 0u, dsp_frames * sizeof(float));
+    aether_memset(cld_send_r, 0u, dsp_frames * sizeof(float));
 
     for (uint32_t t = 0; t < AETHER_NUM_TRACKS; ++t) {
         const float *src_l = (t == 0u) ? drone_l : eng->core1_elem_l[t - 1u];

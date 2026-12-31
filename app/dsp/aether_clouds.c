@@ -4,7 +4,6 @@
  * Asynchronous Poisson-jittered grain scheduling + smooth overlap-add windows
  * for silky, non-repetitive ambient textures. */
 #include "aether_clouds.h"
-#include <string.h>
 
 static inline uint32_t clouds_buf_frames(AetherCloudsQuality q) {
     switch (q) {
@@ -255,11 +254,11 @@ static void clouds_clear_buffer(AetherClouds *c) {
                     c->active_quality == CLOUDS_QUAL_8B_MONO)
         ? aether_s16_to_mulaw(0)
         : 0u;
-    memset(c->buf, fill, sizeof(c->buf));
+    aether_memset(c->buf, fill, sizeof(c->buf));
 }
 
 void aether_clouds_init(AetherClouds *c, uint32_t seed) {
-    memset(c, 0, sizeof(*c));
+    aether_memset(c, 0u, sizeof(*c));
     aether_rng_seed(&c->rng, seed);
 
     c->params.mode = CLOUDS_MODE_GRANULAR;
@@ -392,8 +391,8 @@ static void clouds_process_granular(AetherClouds *c, float *wet_l, float *wet_r,
         }
     }
 
-    memset(wet_l, 0, frames * sizeof(float));
-    memset(wet_r, 0, frames * sizeof(float));
+    aether_memset(wet_l, 0u, frames * sizeof(float));
+    aether_memset(wet_r, 0u, frames * sizeof(float));
 
     uint32_t active_now = 0u;
     for (uint32_t g = 0; g < AETHER_CLOUDS_MAX_GRAINS; ++g) {

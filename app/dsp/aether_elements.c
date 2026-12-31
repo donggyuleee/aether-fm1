@@ -3,7 +3,6 @@
  * Pure float32 C99 port inspired by Mutable Instruments Elements & Rings (MIT).
  * Tuned for warm, organic acoustic resonance (normalized modal peaks + felt/cello exciters). */
 #include "aether_elements.h"
-#include <string.h>
 
 /* Authentic Mutable Instruments Elements stiffness curve:
  *   geometry 0.00..0.25 -> -0.0625..0 (compressed hollow tube/marimba)
@@ -35,7 +34,7 @@ static inline float elem_bow_table(float x, float velocity) {
 }
 
 static void string_line_init(AetherStringLine *s) {
-    memset(s, 0, sizeof(*s));
+    aether_memset(s, 0u, sizeof(*s));
     s->delay_smooth = 145.0f;
     aether_svf_init(&s->damp_svf);
 }
@@ -63,7 +62,7 @@ static inline float string_read_hermite(const int16_t *buf, uint16_t mask, uint1
 }
 
 void aether_elements_init(AetherElements *e, uint32_t seed) {
-    memset(e, 0, sizeof(*e));
+    aether_memset(e, 0u, sizeof(*e));
     aether_rng_seed(&e->rng, seed);
 
     e->params.model = ELEM_RES_MODAL;
@@ -419,8 +418,8 @@ void aether_elements_render(AetherElements *e, float *out_l, float *out_r, size_
             sides_buf[i] = (sum_s - sum_c) * 0.75f;
         }
     } else if (e->params.model == ELEM_RES_STRING) {
-        memset(center_buf, 0, frames * sizeof(float));
-        memset(sides_buf, 0, frames * sizeof(float));
+        aether_memset(center_buf, 0u, frames * sizeof(float));
+        aether_memset(sides_buf, 0u, frames * sizeof(float));
         float disp = (e->params.geometry - 0.35f) * 0.85f;
         /* Warm smooth bowed cello excitation (filtered through bow_svf, no raw buzz) */
         for (size_t i = 0; i < frames; ++i) {
@@ -435,8 +434,8 @@ void aether_elements_render(AetherElements *e, float *out_l, float *out_r, size_
         e->bow_signal = aether_one_pole(e->bow_signal, center_buf[frames - 1u], 0.35f);
     } else {
         /* SYMPATHETIC: 3 warm harmonic strings */
-        memset(center_buf, 0, frames * sizeof(float));
-        memset(sides_buf, 0, frames * sizeof(float));
+        aether_memset(center_buf, 0u, frames * sizeof(float));
+        aether_memset(sides_buf, 0u, frames * sizeof(float));
         static const float kIntervals[5][2] = {
             { 1.4983f, 2.0000f }, /* Fifth + Octave */
             { 1.3348f, 2.0000f }, /* Fourth + Octave */

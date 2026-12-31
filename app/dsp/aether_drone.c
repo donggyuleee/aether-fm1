@@ -1,10 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * AETHER-1 Track 1 — Ambient Harmonic / Sub-5th Drone Synthesizer */
 #include "aether_drone.h"
-#include <string.h>
 
 void aether_drone_init(AetherDrone *d) {
-    memset(d, 0, sizeof(*d));
+    aether_memset(d, 0u, sizeof(*d));
     d->params.algo = DRONE_ALGO_HARMONIC_PAD;
     d->params.midi_note = 45.0f; /* A2 */
     d->params.detune = 0.28f;
