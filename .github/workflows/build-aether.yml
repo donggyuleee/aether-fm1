@@ -1,0 +1,81 @@
+name: Build AETHER-1 Firmware (.fwsc + Web Emulator)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-fwsc:
+    name: Build FM-1 .fwsc & Verify Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout AETHER-1
+        uses: actions/checkout@v4
+
+      - name: Checkout fm1-base + felucca-bsp
+        run: |
+          mkdir -p vendor
+          if [ ! -d vendor/fm1-base ]; then
+            git clone --recursive --depth 1 https://github.com/charlesvestal/fm1-base.git vendor/fm1-base
+          fi
+
+      - name: Install FriBiDi + Pillow (for Barlow anti-aliased fonts)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libfribidi0 python3-pil
+          python3 -c "from PIL import features; assert features.check('raqm'), 'Pillow missing raqm'"
+
+      - name: Cache JieLi pi32v2 toolchain & Zig
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendor/fm1-base/.toolchain/downloads
+            vendor/fm1-base/.toolchain/zig-cache
+          key: fm1-tc-${{ runner.os }}-${{ hashFiles('vendor/fm1-base/tools/toolchain.lock') }}
+
+      - name: Setup pinned JieLi pi32v2 toolchain, AC79 SDK, and Zig
+        run: |
+          vendor/fm1-base/tools/setup_toolchain.sh --only jieli,ac79-sdk,zig
+
+      - name: Run C99 DSP Unit Tests + fm1-base Host Simulator Tests
+        run: |
+          chmod +x build.sh tests/run_tests.sh
+          ./tests/run_tests.sh
+
+      - name: Build Real Hardware Firmware (aether.fwsc with Own BLE MIDI + Dual-Core 360 MHz)
+        run: |
+          ./build.sh
+          ls -lh app/build/aether.fwsc app/build/aether.bin
+
+      - name: Build USB-Only Firmware Variant (aether-usb.fwsc, maximum RAM headroom)
+        run: |
+          ./build.sh --no-ble
+          ls -lh app/build/aether-usb.fwsc
+
+      - name: Build Playable Browser WASM Emulator (--web)
+        run: |
+          ./build.sh --web
+
+      - name: Collect Flashable Firmware Artifacts
+        run: |
+          mkdir -p dist
+          cp app/build/aether.fwsc dist/
+          cp app/build/aether-usb.fwsc dist/
+          cp app/build/aether.bin dist/
+          [ -f app/build/firmware.json ] && cp app/build/firmware.json dist/ || true
+          cp -r app/build/host-out dist/screenshots-and-audio
+          [ -d app/build/web ] && cp -r app/build/web dist/web-emulator || true
+          sha256sum dist/*.fwsc dist/*.bin > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload AETHER-1 Firmware (.fwsc) & Web Emulator
+        uses: actions/upload-artifact@v4
+        with:
+          name: AETHER-1-FM1-Firmware
+          path: dist/
+          retention-days: 90
