@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# AETHER-1 screen reader vocabulary (fm1-reader)
+# url: https://github.com/dklee/aether-fm1/words/
+AETHER-1	aether one
+TR1 DRONE	track one drone
+TR2 ELM-A	track two elements a
+TR3 ELM-B	track three elements b
+TR4 ELM-C	track four elements c
+MASTER	master clouds
+FREEZE	clouds freeze

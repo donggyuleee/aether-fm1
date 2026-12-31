@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "aether",
+  "name": "AETHER",
+  "author": "dklee",
+  "license": "MIT",
+  "tagline": "4-track ambient synth: Drone + Elements physical modeling + Clouds granular",
+  "description": "AETHER-1 transforms the M-VAVE FM-1 into a 4-track ambient instrument: Track 1 Harmonic Drone, Tracks 2-4 Elements-inspired physical modeling (Bow/Blow/Strike + Modal/String/Sympathetic), plus Master Filter, Stereo Delay, and Clouds granular reverb with Freeze.",
+  "tags": ["synth"],
+  "source": "https://github.com/dklee/aether-fm1",
+  "hardware": {
+    "models": ["FM-1"],
+    "flash": ["856014", "B36014"],
+    "features": ["bluetooth-midi", "usb-audio-in", "usb-audio-out", "second-core", "velocity", "pressure", "screen-reader", "companion"]
+  },
+  "credits": "Inspired by Mutable Instruments Elements & Clouds (MIT, Emilie Gillet); built on fm1-base (MPL-2.0)"
+}

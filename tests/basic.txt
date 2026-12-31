@@ -1,0 +1,88 @@
+# AETHER-1 fm1-base Host Simulator Verification Script
+wait 600
+expect track 1
+expect page 3
+expect freeze 0
+expect play 0
+shot 01_clouds.png
+
+# Play a key with velocity and pressure (APP_TOUCH) and record audio
+wav live_play.wav
+key 7 down 95 75
+wait 600
+key 7 up
+wait 400
+wavstop
+expect peak_db_min -35
+
+# Turn K1 on Clouds 1/3 -> increases Clouds Position
+turn K1 4
+wait 50
+expect dirty 1
+
+# Tap REC -> toggles Clouds FREEZE ON
+tap REC
+wait 100
+expect freeze 1
+shot 02_freeze.png
+tap REC
+wait 100
+expect freeze 0
+
+# Cycle through main UI pages and capture 240x240 TFT screenshots
+tap HOME
+wait 80
+expect page 0
+shot 03_mixer.png
+
+tap EDIT
+wait 80
+expect page 1
+shot 04_exciter.png
+
+tap ENV
+wait 80
+expect page 2
+shot 05_resonator.png
+
+tap SEQ
+wait 80
+expect page 7
+tap PLAY
+wait 100
+expect play 1
+wav seq_ambient.wav
+wait 1500
+shot 06_seq_playing.png
+wavstop
+expect peak_db_min -35
+tap PLAY
+wait 80
+expect play 0
+
+tap GLO
+wait 80
+expect page 8
+shot 07_global.png
+
+# Switch preset, SAVE to Flash, REBOOT, and verify persistence
+turn PRESET 1
+wait 80
+expect preset 1
+tap SAVE
+wait 80
+expect dirty 0
+expect store_writes 1
+reboot
+wait 600
+expect preset 1
+expect dirty 0
+
+# Test USB MIDI input on Ch 2 (Elements A) and CC 64 (Clouds Freeze)
+midi USB 91 45 64
+wait 200
+midi USB B0 40 7F
+wait 80
+expect freeze 1
+midi USB 81 45 00
+wait 50
