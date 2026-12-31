@@ -11,10 +11,10 @@
 
 #include "aether_math.h"
 
-#define AETHER_MAX_MODES        28u
-#define AETHER_BOWED_MODES      6u
-#define AETHER_BOW_DELAY_LEN    512u   /* 512 samples @ 32kHz -> ~62.5Hz min */
-#define AETHER_STRING_DELAY_LEN 1024u  /* 1024 samples @ 32kHz -> ~31.25Hz min */
+#define AETHER_MAX_MODES        16u
+#define AETHER_BOWED_MODES      4u
+#define AETHER_BOW_DELAY_LEN    512u   /* 512 samples @ 22.05kHz -> ~43Hz min */
+#define AETHER_STRING_DELAY_LEN 1024u  /* 1024 samples @ 22.05kHz -> ~21.5Hz min */
 #define AETHER_AP_DELAY_LEN     256u
 #define AETHER_NUM_SYMP_STRINGS 3u
 
@@ -95,9 +95,11 @@ typedef struct {
     /* Waveguide String / Sympathetic Strings state (Elements String / Rings) */
     AetherStringLine strings[AETHER_NUM_SYMP_STRINGS];
 
-    /* DC blocker on voice output */
+    /* DC blocker & idle auto-sleep */
     float out_dc_x;
     float out_dc_y;
+    uint16_t idle_blocks;
+    uint8_t sleeping;
 
     /* Per-voice scratch buffers (off stack -> keeps Core 1 stack < 300 B!) */
     float scratch_excite[AETHER_MAX_BLOCK];
@@ -105,6 +107,8 @@ typedef struct {
     float scratch_center[AETHER_MAX_BLOCK];
     float scratch_sides[AETHER_MAX_BLOCK];
     float scratch_mode_amp[AETHER_MAX_MODES];
+    float scratch_wc[AETHER_MAX_MODES];
+    float scratch_ws[AETHER_MAX_MODES];
 } AetherElements;
 
 void aether_elements_init(AetherElements *e, uint32_t seed);

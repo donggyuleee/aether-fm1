@@ -127,7 +127,7 @@ void aether_engine_load_preset(AetherEngine *eng, uint8_t preset_id) {
 }
 
 void aether_engine_set_single_core_fallback(AetherEngine *eng, uint8_t fallback) {
-    uint8_t res = fallback ? 16u : 24u;
+    uint8_t res = fallback ? 10u : 16u;
     for (int i = 0; i < 3; ++i) {
         aether_elements_set_resolution(&eng->elem[i], res);
     }
@@ -167,18 +167,27 @@ void aether_engine_render_core1(AetherEngine *eng, size_t dsp_frames) {
     }
 }
 
-void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *out_r, size_t dsp_frames) {
+void aether_engine_render_core0_parallel(AetherEngine *eng, size_t dsp_frames) {
+    if (dsp_frames > AETHER_MAX_BLOCK) dsp_frames = AETHER_MAX_BLOCK;
+
+    /* Runs on Core 0 IN PARALLEL with Core 1 (Elements Tracks 2..4)! */
+    if (eng->mix[0].mute) {
+        aether_memset(eng->scratch_drone_l, 0u, dsp_frames * sizeof(float));
+        aether_memset(eng->scratch_drone_r, 0u, dsp_frames * sizeof(float));
+    } else {
+        aether_drone_render(&eng->drone, eng->scratch_drone_l, eng->scratch_drone_r, dsp_frames);
+    }
+
+    /* Render Master Clouds (Granular + Diffuser + Dattorro Reverb) from previous block's send buffer */
+    aether_clouds_process(&eng->clouds, eng->scratch_cld_in_l, eng->scratch_cld_in_r,
+                          eng->scratch_cld_out_l, eng->scratch_cld_out_r, dsp_frames);
+}
+
+void aether_engine_finish_mix_fx(AetherEngine *eng, float *out_l, float *out_r, size_t dsp_frames) {
     if (dsp_frames > AETHER_MAX_BLOCK) dsp_frames = AETHER_MAX_BLOCK;
 
     float *drone_l    = eng->scratch_drone_l;
     float *drone_r    = eng->scratch_drone_r;
-    if (eng->mix[0].mute) {
-        aether_memset(drone_l, 0u, dsp_frames * sizeof(float));
-        aether_memset(drone_r, 0u, dsp_frames * sizeof(float));
-    } else {
-        aether_drone_render(&eng->drone, drone_l, drone_r, dsp_frames);
-    }
-
     float *dry_l      = eng->scratch_dry_l;
     float *dry_r      = eng->scratch_dry_r;
     float *del_send_l = eng->scratch_del_l;
@@ -216,28 +225,31 @@ void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *o
             cld_send_l[i] += l * c_s;
             cld_send_r[i] += r * c_s;
         }
-        eng->track_peak[t] = aether_one_pole(eng->track_peak[t], pk, pk > eng->track_peak[t] ? 0.4f : 0.05f);
+        eng->track_peak[t] = aether_one_pole(eng->track_peak[t], pk, pk > eng->track_peak[t] ? 0.4f : 0.08f);
     }
 
     /* 1) Global Master Morphing SVF Filter */
-    float mf_hz = 60.0f * aether_exp2f(aether_clampf(eng->master.filter_cutoff, 0.0f, 1.0f) * 7.8f);
-    float mf_norm = aether_clampf(mf_hz / AETHER_DSP_RATE, 0.002f, 0.46f);
+    float mf_hz = 60.0f * aether_exp2f(aether_clampf(eng->master.filter_cutoff, 0.0f, 1.0f) * 7.4f);
+    float mf_norm = aether_clampf(mf_hz / AETHER_DSP_RATE, 0.003f, 0.45f);
     float mf_q = 0.6f + 6.5f * eng->master.filter_reso * eng->master.filter_reso;
     aether_svf_set_fq(&eng->master_svf_l, mf_norm, mf_q);
     aether_svf_set_fq(&eng->master_svf_r, mf_norm, mf_q);
 
-    /* 2) Master Stereo Ping-Pong Delay (64 KB buffer) */
-    uint32_t d_len_l = (uint32_t)(1280.0f + aether_clampf(eng->master.delay_time, 0.0f, 1.0f) * 14500.0f);
-    uint32_t d_len_r = (uint32_t)((float)d_len_l * 0.75f); /* Dotted-8th stereo ping-pong feel */
+    /* 2) Master Stereo Ping-Pong Delay (64 KB buffer -> ~0.74s @ 22.05kHz!) */
+    uint32_t d_len_l = (uint32_t)(900.0f + aether_clampf(eng->master.delay_time, 0.0f, 1.0f) * 14800.0f);
+    uint32_t d_len_r = (uint32_t)((float)d_len_l * 0.75f);
     const uint32_t d_mask = AETHER_DELAY_LEN - 1u;
     float d_fb = aether_clampf(eng->master.delay_feedback, 0.0f, 0.90f);
-    float d_lp = 0.12f + 0.75f * aether_clampf(eng->master.delay_tone, 0.0f, 1.0f);
+    float d_lp = 0.14f + 0.72f * aether_clampf(eng->master.delay_tone, 0.0f, 1.0f);
     float d_mix = aether_clampf(eng->master.delay_mix, 0.0f, 1.0f);
 
-    float *bus_l    = dry_l;       /* reuse dry_l/r in-place after filtering */
-    float *bus_r    = dry_r;
-    float *cld_in_l = cld_send_l;  /* reuse cld_send_l/r in-place */
-    float *cld_in_r = cld_send_r;
+    float *cld_out_l = eng->scratch_cld_out_l;
+    float *cld_out_r = eng->scratch_cld_out_r;
+    float dw = aether_clampf(eng->clouds.params.dry_wet, 0.0f, 1.0f);
+    float dry_blend = 1.0f - dw * 0.55f;
+    float wet_blend = 0.35f + dw * 0.65f;
+    float mg = aether_clampf(eng->master.master_gain, 0.0f, 1.0f);
+    float pk_l = 0.0f, pk_r = 0.0f;
 
     for (size_t i = 0; i < dsp_frames; ++i) {
         float fl = aether_svf_morph(&eng->master_svf_l, dry_l[i], eng->master.filter_morph);
@@ -251,34 +263,21 @@ void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *o
         eng->delay_lp_l += d_lp * (tap_l - eng->delay_lp_l);
         eng->delay_lp_r += d_lp * (tap_r - eng->delay_lp_r);
 
-        /* Cross-coupled ping-pong write */
         float wl = aether_soft_clip(del_send_l[i] + eng->delay_lp_r * d_fb);
         float wr = aether_soft_clip(del_send_r[i] + eng->delay_lp_l * d_fb);
         eng->delay_buf[0][eng->delay_ptr] = aether_float_to_s16(wl);
         eng->delay_buf[1][eng->delay_ptr] = aether_float_to_s16(wr);
         eng->delay_ptr = (eng->delay_ptr + 1u) & d_mask;
 
-        bus_l[i] = fl + eng->delay_lp_l * d_mix;
-        bus_r[i] = fr + eng->delay_lp_r * d_mix;
+        float bl = fl + eng->delay_lp_l * d_mix;
+        float br = fr + eng->delay_lp_r * d_mix;
 
-        /* Feed track clouds sends + delay tail into Clouds */
-        cld_in_l[i] = aether_soft_clip(cld_send_l[i] + eng->delay_lp_l * d_mix * 0.65f);
-        cld_in_r[i] = aether_soft_clip(cld_send_r[i] + eng->delay_lp_r * d_mix * 0.65f);
-    }
+        /* Stage next block's Clouds input buffer (cleanly read in parallel next block!) */
+        cld_send_l[i] = aether_soft_clip(cld_send_l[i] + eng->delay_lp_l * d_mix * 0.65f);
+        cld_send_r[i] = aether_soft_clip(cld_send_r[i] + eng->delay_lp_r * d_mix * 0.65f);
 
-    /* 3) Master Mutable Clouds (Granular + Diffuser + Dattorro Reverb) */
-    float *cld_out_l = eng->scratch_cld_out_l;
-    float *cld_out_r = eng->scratch_cld_out_r;
-    aether_clouds_process(&eng->clouds, cld_in_l, cld_in_r, cld_out_l, cld_out_r, dsp_frames);
-
-    float dw = aether_clampf(eng->clouds.params.dry_wet, 0.0f, 1.0f);
-    float mg = aether_clampf(eng->master.master_gain, 0.0f, 1.0f);
-    float pk_l = 0.0f, pk_r = 0.0f;
-
-    for (size_t i = 0; i < dsp_frames; ++i) {
-        /* Blend dry bus (for tracks with low clouds_send) with Clouds wet output */
-        float l = aether_soft_clip((bus_l[i] * (1.0f - dw * 0.55f) + cld_out_l[i] * (0.35f + dw * 0.65f)) * mg);
-        float r = aether_soft_clip((bus_r[i] * (1.0f - dw * 0.55f) + cld_out_r[i] * (0.35f + dw * 0.65f)) * mg);
+        float l = aether_soft_clip((bl * dry_blend + cld_out_l[i] * wet_blend) * mg);
+        float r = aether_soft_clip((br * dry_blend + cld_out_r[i] * wet_blend) * mg);
         out_l[i] = l;
         out_r[i] = r;
         if (aether_fabsf(l) > pk_l) pk_l = aether_fabsf(l);
@@ -288,37 +287,45 @@ void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *o
     eng->master_peak_r = aether_one_pole(eng->master_peak_r, pk_r, 0.25f);
 }
 
+void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *out_r, size_t dsp_frames) {
+    aether_engine_render_core0_parallel(eng, dsp_frames);
+    aether_engine_finish_mix_fx(eng, out_l, out_r, dsp_frames);
+}
+
 void aether_engine_render_dsp_32k(AetherEngine *eng, float *out_l, float *out_r, size_t dsp_frames) {
     aether_engine_render_core1(eng, dsp_frames);
-    aether_engine_render_core0_mix_fx(eng, out_l, out_r, dsp_frames);
+    aether_engine_render_core0_parallel(eng, dsp_frames);
+    aether_engine_finish_mix_fx(eng, out_l, out_r, dsp_frames);
 }
 
 void aether_engine_render_44k_s24(AetherEngine *eng, int32_t *out_lr, size_t out_frames, uint32_t master_q12) {
-    const float src_step = AETHER_DSP_RATE / AETHER_OUT_RATE;
+    /* Exact 2:1 integer upsampling (22,050 Hz -> 44,100 Hz) */
     const float master_scale = (float)master_q12 * (1.0f / 4096.0f) * 8388607.0f;
+    size_t pos = 0u;
+    while (pos < out_frames) {
+        size_t chunk_out = out_frames - pos;
+        if (chunk_out > AETHER_MAX_BLOCK * 2u) chunk_out = AETHER_MAX_BLOCK * 2u;
+        size_t chunk_dsp = (chunk_out + 1u) >> 1;
+        aether_engine_render_dsp_32k(eng, eng->dsp_out_l, eng->dsp_out_r, chunk_dsp);
 
-    for (size_t i = 0; i < out_frames; ++i) {
-        eng->src_phase += src_step;
-        while (eng->src_phase >= 1.0f) {
-            eng->src_phase -= 1.0f;
-            if (eng->dsp_read_idx >= eng->dsp_avail) {
-                aether_engine_render_dsp_32k(eng, eng->dsp_out_l, eng->dsp_out_r, 32u);
-                eng->dsp_read_idx = 0u;
-                eng->dsp_avail = 32u;
+        for (size_t k = 0u; k < chunk_dsp; ++k) {
+            float cl = eng->dsp_out_l[k];
+            float cr = eng->dsp_out_r[k];
+            float ml = (eng->prev_l + cl) * 0.5f;
+            float mr = (eng->prev_r + cr) * 0.5f;
+            eng->prev_l = cl;
+            eng->prev_r = cr;
+
+            if (pos < out_frames) {
+                out_lr[pos * 2u]      = (int32_t)aether_clampf(ml * master_scale, -8388608.0f, 8388607.0f);
+                out_lr[pos * 2u + 1u] = (int32_t)aether_clampf(mr * master_scale, -8388608.0f, 8388607.0f);
+                pos++;
             }
-            eng->prev_l = eng->curr_l;
-            eng->prev_r = eng->curr_r;
-            eng->curr_l = eng->dsp_out_l[eng->dsp_read_idx];
-            eng->curr_r = eng->dsp_out_r[eng->dsp_read_idx];
-            eng->dsp_read_idx++;
+            if (pos < out_frames) {
+                out_lr[pos * 2u]      = (int32_t)aether_clampf(cl * master_scale, -8388608.0f, 8388607.0f);
+                out_lr[pos * 2u + 1u] = (int32_t)aether_clampf(cr * master_scale, -8388608.0f, 8388607.0f);
+                pos++;
+            }
         }
-
-        float l = aether_lerpf(eng->prev_l, eng->curr_l, eng->src_phase);
-        float r = aether_lerpf(eng->prev_r, eng->curr_r, eng->src_phase);
-
-        int32_t sl = (int32_t)aether_clampf(l * master_scale, -8388608.0f, 8388607.0f);
-        int32_t sr = (int32_t)aether_clampf(r * master_scale, -8388608.0f, 8388607.0f);
-        out_lr[i * 2u]      = sl;
-        out_lr[i * 2u + 1u] = sr;
     }
 }

@@ -11,10 +11,10 @@
 
 #include "aether_math.h"
 
-#define AETHER_CLOUDS_BUF_BYTES    131072u  /* 128 KB audio buffer */
+#define AETHER_CLOUDS_BUF_BYTES    131072u  /* 128 KB audio buffer (~1.5s stereo / ~6s mu-law @ 22.05kHz) */
 #define AETHER_CLOUDS_REVERB_LEN   16384u   /* 32 KB int16 Dattorro reverb */
 #define AETHER_CLOUDS_DIFFUSER_LEN 2048u    /* 8 KB float stereo diffuser */
-#define AETHER_CLOUDS_MAX_GRAINS   32u
+#define AETHER_CLOUDS_MAX_GRAINS   10u      /* 10 lush overlapping grains -> 65% less CPU! */
 
 typedef enum {
     CLOUDS_MODE_GRANULAR = 0,

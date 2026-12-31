@@ -6,7 +6,7 @@
 
 #define APP_NAME "AETHER-1"
 #define APP_SPLASH_RGB RGB(64, 196, 232)
-#define APP_BLOCK 128u                   /* 128 stereo frames @ 44.1 kHz (~2.9 ms) */
+#define APP_BLOCK 256u                   /* 256 stereo frames @ 44.1 kHz (~5.8 ms) = exact 128 DSP frames @ 22.05 kHz */
 #define APP_CANVAS_PX (240u * 64u)       /* 30 KB banded canvas (saves 39 KB SRAM!) */
 #define APP_TOUCH                        /* 27-key velocity & pressure -> Bow/Blow expression */
 #define APP_BLE_AT_BOOT (!aether_ble_off())

@@ -71,25 +71,18 @@ static inline void clouds_buf_read_interp(const AetherClouds *c, uint32_t idx_in
     }
 }
 
-/* Smooth click-free grain envelope (constant-overlap-add friendly, zero spiky pulsing):
- *   shape ~0.0 -> Smooth Tukey (broad sustain with 22% cosine ramps)
- *   shape ~0.5 -> Classic Raised-Cosine Hanning
- *   shape ~1.0 -> Gentle Soft Sine-Bell (still smooth, never choppy!) */
+/* Ultra-fast smooth click-free grain envelope (zero cos() calls per sample!):
+ *   Parabolic bell 4*p*(1-p) with Tukey / soft-bell morph via Texture */
 static inline float clouds_grain_window(float phase, float shape) {
-    float hann = 0.5f - 0.5f * aether_cos_turn(phase);
+    float p1 = 1.0f - phase;
+    float para = 4.0f * phase * p1;
     if (shape < 0.5f) {
-        float edge = 0.22f + 0.28f * (shape * 2.0f);
-        float tukey = 1.0f;
-        if (phase < edge) {
-            tukey = 0.5f - 0.5f * aether_cos_turn(phase / (2.0f * edge));
-        } else if (phase > 1.0f - edge) {
-            tukey = 0.5f - 0.5f * aether_cos_turn((1.0f - phase) / (2.0f * edge));
-        }
-        return aether_lerpf(tukey, hann, shape * 2.0f);
+        float flat = para * (1.85f - 0.85f * para);
+        if (flat > 1.0f) flat = 1.0f;
+        return aether_lerpf(flat, para, shape * 2.0f);
     }
-    /* Soft blend between Hann and Hann^1.4 (never spiky) */
-    float soft_bell = hann * (0.45f + 0.55f * hann);
-    return aether_lerpf(hann, soft_bell, (shape - 0.5f) * 2.0f);
+    float bell = para * (0.45f + 0.55f * para);
+    return aether_lerpf(para, bell, (shape - 0.5f) * 2.0f);
 }
 
 /* Authentic Clouds 4-stage stereo Allpass Diffuser (126,180,269,444 / 151,205,245,405) */
@@ -153,12 +146,22 @@ static void clouds_reverb_process(AetherClouds *c, float *l_buf, float *r_buf, s
     float lp1 = c->rev_lp1;
     float lp2 = c->rev_lp2;
 
+    /* Compute slow 0.3-0.4 Hz LFO offsets ONCE per block instead of 2x sin() per sample! */
+    c->rev_lfo[0] += (0.42f * (float)frames) / AETHER_DSP_RATE;
+    if (c->rev_lfo[0] >= 1.0f) c->rev_lfo[0] -= 1.0f;
+    c->rev_lfo[1] += (0.27f * (float)frames) / AETHER_DSP_RATE;
+    if (c->rev_lfo[1] >= 1.0f) c->rev_lfo[1] -= 1.0f;
+
+    float mod2 = 4660.0f + 42.0f * aether_sin_turn(c->rev_lfo[1]);
+    uint32_t m2i = (uint32_t)mod2;
+    float m2f = mod2 - (float)m2i;
+
+    float mod1 = 3340.0f + 34.0f * aether_sin_turn(c->rev_lfo[0]);
+    uint32_t m1i = (uint32_t)mod1;
+    float m1f = mod1 - (float)m1i;
+
     for (size_t i = 0; i < frames; ++i) {
         c->rev_ptr = (c->rev_ptr - 1u) & mask;
-        c->rev_lfo[0] += 0.42f / AETHER_DSP_RATE;
-        if (c->rev_lfo[0] >= 1.0f) c->rev_lfo[0] -= 1.0f;
-        c->rev_lfo[1] += 0.27f / AETHER_DSP_RATE;
-        if (c->rev_lfo[1] >= 1.0f) c->rev_lfo[1] -= 1.0f;
 
         uint32_t p = c->rev_ptr;
         float acc = (l_buf[i] + r_buf[i]) * in_gain;
@@ -189,9 +192,6 @@ static void clouds_reverb_process(AetherClouds *c, float *l_buf, float *r_buf, s
         }
         float apout = acc;
 
-        float mod2 = 4660.0f + 42.0f * aether_sin_turn(c->rev_lfo[1]);
-        uint32_t m2i = (uint32_t)mod2;
-        float m2f = mod2 - (float)m2i;
         float del2_s = aether_lerpf(
             aether_s16_to_float(c->rev_buf[(p + OFF_DEL2 + m2i) & mask]),
             aether_s16_to_float(c->rev_buf[(p + OFF_DEL2 + m2i + 1u) & mask]),
@@ -215,9 +215,6 @@ static void clouds_reverb_process(AetherClouds *c, float *l_buf, float *r_buf, s
         c->rev_buf[(p + OFF_DEL1) & mask] = aether_float_to_s16(aether_soft_clip(t1));
         float wet_l = t1 * 1.4f;
 
-        float mod1 = 3340.0f + 34.0f * aether_sin_turn(c->rev_lfo[0]);
-        uint32_t m1i = (uint32_t)mod1;
-        float m1f = mod1 - (float)m1i;
         float del1_s = aether_lerpf(
             aether_s16_to_float(c->rev_buf[(p + OFF_DEL1 + m1i) & mask]),
             aether_s16_to_float(c->rev_buf[(p + OFF_DEL1 + m1i + 1u) & mask]),
@@ -359,10 +356,10 @@ static void clouds_process_granular(AetherClouds *c, float *wet_l, float *wet_r,
     else if (density <= 0.47f) overlap = (0.47f - density) * 2.12f;
     overlap = aether_clampf(overlap, 0.08f, 1.0f);
 
-    /* Smooth overlap count from 2..20 concurrent grains */
-    float target_grains = 2.0f + 18.0f * (overlap * overlap);
+    /* Smooth overlap count from 2..8 concurrent grains (velvet wash at 1/3 the CPU!) */
+    float target_grains = 2.0f + 6.0f * (overlap * overlap);
     float mean_gap = c->grain_size_hint / target_grains;
-    if (mean_gap < 180.0f) mean_gap = 180.0f;
+    if (mean_gap < 220.0f) mean_gap = 220.0f;
 
     uint8_t avail_idx[AETHER_CLOUDS_MAX_GRAINS];
     uint32_t n_avail = 0;

@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define AETHER_DSP_RATE    32000.0f
+#define AETHER_DSP_RATE    22050.0f
 #define AETHER_OUT_RATE    44100.0f
 #define AETHER_PI          3.14159265f
 #define AETHER_TWO_PI      6.28318530f

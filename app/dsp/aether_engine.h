@@ -92,8 +92,13 @@ void aether_engine_note_on(AetherEngine *eng, uint8_t track, float midi_note, fl
 void aether_engine_note_off(AetherEngine *eng, uint8_t track);
 void aether_engine_set_pressure(AetherEngine *eng, uint8_t track, float pressure);
 
-/* Dual-core DSP split (call core1 on CPU1 via plat_cpu2_run, wait, then finish core0!) */
+/* True 50/50 Dual-Core DSP split:
+ *   1. Launch aether_engine_render_core1() on CPU1 (Elements Tracks 2..4)
+ *   2. Simultaneously run aether_engine_render_core0_parallel() on CPU0 (Drone + Clouds!)
+ *   3. Wait for CPU1, then call aether_engine_finish_mix_fx() on CPU0 (Mix + Filter + Delay + Blend) */
 void aether_engine_render_core1(AetherEngine *eng, size_t dsp_frames);
+void aether_engine_render_core0_parallel(AetherEngine *eng, size_t dsp_frames);
+void aether_engine_finish_mix_fx(AetherEngine *eng, float *out_l, float *out_r, size_t dsp_frames);
 void aether_engine_render_core0_mix_fx(AetherEngine *eng, float *out_l, float *out_r, size_t dsp_frames);
 
 /* Single-call convenience renderers:

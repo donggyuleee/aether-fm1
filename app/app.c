@@ -10,11 +10,10 @@
 #include "dsp/aether_engine.h"
 
 /* ---------------------------------------------------------- Engine & Pool --- */
-static AetherEngine g_eng PLAT_POOL;          /* ~282 KB in .pool / packed SRAM */
+static AetherEngine g_eng PLAT_POOL;          /* ~290 KB in .pool / packed SRAM */
 static float g_dsp_l[AETHER_MAX_BLOCK];
 static float g_dsp_r[AETHER_MAX_BLOCK];
-static float g_src_phase;
-static float g_prev_l, g_prev_r, g_curr_l, g_curr_r;
+static float g_prev_l, g_prev_r;
 static float g_master_smooth;
 static uint8_t g_two_cores;
 static volatile uint8_t g_fallback_active;
@@ -37,8 +36,9 @@ enum {
 static const char *const PRESET_NAMES[NUM_PRESETS] = {
     "MIST BOWLS", "HOLLOW WIND", "GLASS HALL", "CELLO FOG", "TAPE LOOPS", "RAIN CHIMES"
 };
-static const char *const TRACK_NAMES[5] = {
-    "TR1 DRONE", "TR2 ELM-A", "TR3 ELM-B", "TR4 ELM-C", "MASTER FX"
+#define NUM_SELECT_SLOTS 6u
+static const char *const TRACK_NAMES[NUM_SELECT_SLOTS] = {
+    "TR1 DRONE", "TR2 ELM-A", "TR3 ELM-B", "TR4 ELM-C", "MASTER FX", "4-TRK MIX"
 };
 static const char *const DRONE_ALGO_NAMES[DRONE_ALGO_COUNT] = {
     "HARM PAD", "5TH ORGAN", "SOFT FM", "WARM FOLD"
@@ -369,56 +369,50 @@ static void tick_sequencer(uint32_t out_frames) {
 }
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12) {
-    /* 1) Process MIDI & Sequencer before spawning Core 1 (immutable voice state during render!) */
+    /* 1) Process MIDI & Sequencer before spawning Core 1 */
     handle_midi_in();
     tick_sequencer(n);
 
-    /* 2) Determine exact number of 32 kHz DSP frames required for n 44.1 kHz output frames */
-    const float src_step = AETHER_DSP_RATE / AETHER_OUT_RATE;
-    float sim_phase = g_src_phase;
-    uint32_t dsp_needed = 0u;
-    for (uint32_t i = 0; i < n; ++i) {
-        sim_phase += src_step;
-        while (sim_phase >= 1.0f) {
-            sim_phase -= 1.0f;
-            dsp_needed++;
-        }
-    }
-    if (dsp_needed > AETHER_MAX_BLOCK) dsp_needed = AETHER_MAX_BLOCK;
+    /* 2) Exact 2:1 DSP frame count (256 @ 44.1kHz -> 128 @ 22.05kHz) */
+    uint32_t dsp_frames = (n + 1u) >> 1;
+    if (dsp_frames > AETHER_MAX_BLOCK) dsp_frames = AETHER_MAX_BLOCK;
 
-    /* 3) Dual-Core Split: Core 1 renders Elements Tracks 2..4, Core 0 waits & renders Drone + Mix + FX */
-    if (dsp_needed > 0u) {
-        int on2 = g_two_cores && !g_fallback_active && plat_cpu2_on() && plat_cpu2_run(aether_core1_job, dsp_needed);
-        if (!on2 || plat_cpu2_wait() != 0) {
-            if (on2 && !g_fallback_active) {
-                g_fallback_active = 1u;
-                aether_engine_set_single_core_fallback(&g_eng, 1u);
-            }
-            aether_core1_job(dsp_needed);
+    /* 3) TRUE 50/50 DUAL-CORE OVERLAP:
+     *    - Core 1 renders Elements Tracks 2..4
+     *    - Core 0 SIMULTANEOUSLY renders Drone + Master Clouds! */
+    int on2 = g_two_cores && !g_fallback_active && plat_cpu2_on() && plat_cpu2_run(aether_core1_job, dsp_frames);
+    aether_engine_render_core0_parallel(&g_eng, dsp_frames);
+    if (!on2 || plat_cpu2_wait() != 0) {
+        if (on2 && !g_fallback_active) {
+            g_fallback_active = 1u;
+            aether_engine_set_single_core_fallback(&g_eng, 1u);
         }
-        aether_engine_render_core0_mix_fx(&g_eng, g_dsp_l, g_dsp_r, dsp_needed);
+        aether_core1_job(dsp_frames);
     }
+    aether_engine_finish_mix_fx(&g_eng, g_dsp_l, g_dsp_r, dsp_frames);
 
-    /* 4) Upsample 32 kHz -> 44.1 kHz Q23 stereo with click-free MASTER gain smoothing */
+    /* 4) Exact 2:1 midpoint upsample (22.05 kHz -> 44.1 kHz Q23) with smooth MASTER gain */
     float target_master = (float)master_q12 * (1.0f / 4096.0f) * 8300000.0f;
-    uint32_t rd = 0u;
-    for (uint32_t i = 0; i < n; ++i) {
-        g_master_smooth += (target_master - g_master_smooth) * 0.004f;
-        g_src_phase += src_step;
-        while (g_src_phase >= 1.0f) {
-            g_src_phase -= 1.0f;
-            if (rd < dsp_needed) {
-                g_prev_l = g_curr_l;
-                g_prev_r = g_curr_r;
-                g_curr_l = g_dsp_l[rd];
-                g_curr_r = g_dsp_r[rd];
-                rd++;
-            }
+    uint32_t out_i = 0u;
+    for (uint32_t k = 0u; k < dsp_frames; ++k) {
+        g_master_smooth += (target_master - g_master_smooth) * 0.008f;
+        float cl = g_dsp_l[k];
+        float cr = g_dsp_r[k];
+        float ml = (g_prev_l + cl) * 0.5f;
+        float mr = (g_prev_r + cr) * 0.5f;
+        g_prev_l = cl;
+        g_prev_r = cr;
+
+        if (out_i < n) {
+            lr[2u * out_i]      = (int32_t)aether_clampf(ml * g_master_smooth, -8388608.0f, 8388607.0f);
+            lr[2u * out_i + 1u] = (int32_t)aether_clampf(mr * g_master_smooth, -8388608.0f, 8388607.0f);
+            out_i++;
         }
-        float l = aether_lerpf(g_prev_l, g_curr_l, g_src_phase) * g_master_smooth;
-        float r = aether_lerpf(g_prev_r, g_curr_r, g_src_phase) * g_master_smooth;
-        lr[2u * i]      = (int32_t)aether_clampf(l, -8388608.0f, 8388607.0f);
-        lr[2u * i + 1u] = (int32_t)aether_clampf(r, -8388608.0f, 8388607.0f);
+        if (out_i < n) {
+            lr[2u * out_i]      = (int32_t)aether_clampf(cl * g_master_smooth, -8388608.0f, 8388607.0f);
+            lr[2u * out_i + 1u] = (int32_t)aether_clampf(cr * g_master_smooth, -8388608.0f, 8388607.0f);
+            out_i++;
+        }
     }
 }
 
@@ -459,13 +453,25 @@ static void edit_knob(uint32_t k_idx, int32_t d) {
 
     switch (ui.page) {
     case PAGE_MIX:
-        if (ui.subpage == 0u) {
-            step_float(&g_eng.mix[k_idx].volume, d, 0.03f, 0.0f, 1.0f);
+        if (ui.track == 5u) {
+            /* 4-TRK MIX slot: subpage 0 = ALL VOL, 1 = ALL CLD SEND, 2 = ALL MUTE */
+            if (ui.subpage == 0u) {
+                step_float(&g_eng.mix[k_idx].volume, d, 0.03f, 0.0f, 1.0f);
+            } else if (ui.subpage == 1u) {
+                step_float(&g_eng.mix[k_idx].clouds_send, d, 0.04f, 0.0f, 1.0f);
+            } else {
+                g_eng.mix[k_idx].mute = (uint8_t)!g_eng.mix[k_idx].mute;
+                g_dirty = 1u;
+            }
+        } else if (ui.subpage == 0u) {
+            /* Per-track channel strip: K1 VOL, K2 PAN, K3 DLY SEND, K4 CLD SEND */
+            if (k_idx == 0u) step_float(&g_eng.mix[t].volume, d, 0.03f, 0.0f, 1.0f);
+            else if (k_idx == 1u) step_float(&g_eng.mix[t].pan, d, 0.08f, -1.0f, 1.0f);
+            else if (k_idx == 2u) step_float(&g_eng.mix[t].delay_send, d, 0.04f, 0.0f, 1.0f);
+            else step_float(&g_eng.mix[t].clouds_send, d, 0.04f, 0.0f, 1.0f);
         } else {
-            if (k_idx == 0u) step_float(&g_eng.mix[t].pan, d, 0.08f, -1.0f, 1.0f);
-            else if (k_idx == 1u) step_float(&g_eng.mix[t].delay_send, d, 0.04f, 0.0f, 1.0f);
-            else if (k_idx == 2u) step_float(&g_eng.mix[t].clouds_send, d, 0.04f, 0.0f, 1.0f);
-            else { g_eng.mix[t].mute = (uint8_t)!g_eng.mix[t].mute; g_dirty = 1u; }
+            /* Subpage 1: quick all-4-track volumes */
+            step_float(&g_eng.mix[k_idx].volume, d, 0.03f, 0.0f, 1.0f);
         }
         break;
     case PAGE_EXCITER:
@@ -626,8 +632,13 @@ static void handle_input(void) {
         if (!(btn & bit) || (ui.btn & bit)) continue;
 
         if (k == B_HOME) {
-            ui.subpage = (ui.page == PAGE_MIX) ? (uint8_t)(ui.subpage ^ 1u) : 0u;
-            ui.page = PAGE_MIX;
+            if (ui.page == PAGE_MIX) {
+                uint8_t mod = (ui.track == 5u) ? 3u : 2u;
+                ui.subpage = (uint8_t)((ui.subpage + 1u) % mod);
+            } else {
+                ui.subpage = 0u;
+                ui.page = PAGE_MIX;
+            }
         } else if (k == B_EDIT) {
             ui.subpage = (ui.page == PAGE_EXCITER) ? (uint8_t)(ui.subpage ^ 1u) : 0u;
             ui.page = PAGE_EXCITER;
@@ -644,8 +655,11 @@ static void handle_input(void) {
         } else if (k == B_GLO) {
             ui.page = PAGE_GLOBAL;
         } else if (k == B_SEL) {
-            ui.track = (uint8_t)((ui.track + 1u) % 5u);
-            app_say("TRACK", TRACK_NAMES[ui.track]);
+            ui.track = (uint8_t)((ui.track + 1u) % NUM_SELECT_SLOTS);
+            if (ui.track == 5u) { ui.page = PAGE_MIX; ui.subpage = 0u; }
+            else if (ui.track == 4u && ui.page == PAGE_MIX) { ui.page = PAGE_FX_CLOUDS1; ui.subpage = 0u; }
+            else if (ui.page == PAGE_MIX) { ui.subpage = 0u; }
+            app_say("SELECT", TRACK_NAMES[ui.track]);
         } else if (k == B_PLAY) {
             g_seq_playing = (uint8_t)!g_seq_playing;
             if (g_seq_playing) {
@@ -699,10 +713,18 @@ static void handle_input(void) {
         if ((e = plat_enc((int)k)) == 0) continue;
         ui.redraw = 1u;
         if (k == EN_SELECT) {
-            ui.track = (uint8_t)(((int32_t)ui.track + e + 5) % 5);
-            app_say("TRACK", TRACK_NAMES[ui.track]);
+            ui.track = (uint8_t)(((int32_t)ui.track + e + (int32_t)NUM_SELECT_SLOTS) % (int32_t)NUM_SELECT_SLOTS);
+            if (ui.track == 5u) { ui.page = PAGE_MIX; ui.subpage = 0u; }
+            else if (ui.track == 4u && ui.page == PAGE_MIX) { ui.page = PAGE_FX_CLOUDS1; ui.subpage = 0u; }
+            else if (ui.page == PAGE_MIX) { ui.subpage = 0u; }
+            app_say("SELECT", TRACK_NAMES[ui.track]);
         } else if (k == EN_ALGO) {
-            if (ui.track == 0u) {
+            if (ui.track == 5u) {
+                /* On 4-TRK MIX, ALGO cycles Mixer view: VOL -> CLD SEND -> MUTE */
+                ui.page = PAGE_MIX;
+                ui.subpage = (uint8_t)(((int32_t)ui.subpage + e + 3) % 3);
+                app_say("MIXER", ui.subpage == 0u ? "VOLUMES" : (ui.subpage == 1u ? "CLD SEND" : "MUTE"));
+            } else if (ui.track == 0u) {
                 int32_t a = ((int32_t)g_eng.drone.params.algo + e + (int32_t)DRONE_ALGO_COUNT) % (int32_t)DRONE_ALGO_COUNT;
                 g_eng.drone.params.algo = (AetherDroneAlgo)a;
                 app_say("DRONE", DRONE_ALGO_NAMES[a]);
@@ -784,16 +806,33 @@ static void get_knob_info(uint32_t k_idx, const char **lbl, char *val, float *no
 
     switch (ui.page) {
     case PAGE_MIX:
-        if (ui.subpage == 0u) {
-            static const char *const L[4] = { "TR1 LV", "TR2 LV", "TR3 LV", "TR4 LV" };
-            *lbl = L[k_idx];
+        if (ui.track == 5u) {
+            static const char *const LV[4] = { "TR1 LV", "TR2 LV", "TR3 LV", "TR4 LV" };
+            static const char *const CS[4] = { "TR1 CL", "TR2 CL", "TR3 CL", "TR4 CL" };
+            static const char *const MT[4] = { "TR1 MT", "TR2 MT", "TR3 MT", "TR4 MT" };
+            if (ui.subpage == 0u) {
+                *lbl = LV[k_idx];
+                *norm = g_eng.mix[k_idx].volume;
+                pct_text(*norm, val);
+            } else if (ui.subpage == 1u) {
+                *lbl = CS[k_idx];
+                *norm = g_eng.mix[k_idx].clouds_send;
+                pct_text(*norm, val);
+            } else {
+                *lbl = MT[k_idx];
+                *norm = g_eng.mix[k_idx].mute ? 0.0f : 1.0f;
+                text_cat(val, g_eng.mix[k_idx].mute ? "MUTED" : "ON");
+            }
+        } else if (ui.subpage == 0u) {
+            if (k_idx == 0u) { *lbl = "VOL"; *norm = g_eng.mix[t].volume; pct_text(*norm, val); }
+            else if (k_idx == 1u) { *lbl = "PAN"; *norm = g_eng.mix[t].pan * 0.5f + 0.5f; signed_text((int32_t)(g_eng.mix[t].pan * 50.0f), val); }
+            else if (k_idx == 2u) { *lbl = "DLY S"; *norm = g_eng.mix[t].delay_send; pct_text(*norm, val); }
+            else { *lbl = "CLD S"; *norm = g_eng.mix[t].clouds_send; pct_text(*norm, val); }
+        } else {
+            static const char *const LV[4] = { "TR1 LV", "TR2 LV", "TR3 LV", "TR4 LV" };
+            *lbl = LV[k_idx];
             *norm = g_eng.mix[k_idx].volume;
             pct_text(*norm, val);
-        } else {
-            if (k_idx == 0u) { *lbl = "PAN"; *norm = g_eng.mix[t].pan * 0.5f + 0.5f; signed_text((int32_t)(g_eng.mix[t].pan * 50.0f), val); }
-            else if (k_idx == 1u) { *lbl = "DLY S"; *norm = g_eng.mix[t].delay_send; pct_text(*norm, val); }
-            else if (k_idx == 2u) { *lbl = "CLD S"; *norm = g_eng.mix[t].clouds_send; pct_text(*norm, val); }
-            else { *lbl = "MUTE"; *norm = g_eng.mix[t].mute ? 1.0f : 0.0f; text_cat(val, g_eng.mix[t].mute ? "MUTED" : "ON"); }
         }
         break;
     case PAGE_EXCITER:
@@ -873,12 +912,13 @@ static void get_knob_info(uint32_t k_idx, const char **lbl, char *val, float *no
 }
 
 static void draw_screen(void) {
-    static const uint16_t TRK_COL[5] = {
+    static const uint16_t TRK_COL[NUM_SELECT_SLOTS] = {
         RGB(90, 210, 240),  /* TR1 Drone: Cyan */
         RGB(250, 180, 70),  /* TR2 Elm-A: Amber */
         RGB(110, 230, 140), /* TR3 Elm-B: Mint */
         RGB(210, 140, 250), /* TR4 Elm-C: Lavender */
-        RGB(255, 110, 110)  /* Master FX: Coral */
+        RGB(255, 110, 110), /* Master FX: Coral */
+        RGB(240, 240, 120)  /* 4-TRK MIX: Warm Yellow */
     };
     static const char *const PAGE_TITLE[PAGE_COUNT] = {
         "MIXER", "EXCITER", "RESONATOR", "CLOUDS 1/3", "CLOUDS 2/3", "FILTER/DLY", "DRIFT/QUAL", "SEQUENCER", "GLOBAL"
@@ -886,7 +926,7 @@ static void draw_screen(void) {
     char t[32];
     uint32_t now = plat_ms();
     uint32_t vol_pct = plat_master() * 100u / 4096u;
-    uint16_t accent = TRK_COL[ui.track % 5u];
+    uint16_t accent = TRK_COL[ui.track % NUM_SELECT_SLOTS];
 
     /* Band 1 (0..32): Header */
     cv_begin(240, 32, C_BLACK);
@@ -917,7 +957,8 @@ static void draw_screen(void) {
     cv_text(112, 6, &FONT_XS, PAGE_TITLE[ui.page], C_WHITE);
     if (ui.track == 0u)      cv_text(112, 20, &FONT_XS, DRONE_ALGO_NAMES[g_eng.drone.params.algo], C_GRAY);
     else if (ui.track <= 3u) cv_text(112, 20, &FONT_XS, ELEM_MODEL_NAMES[g_eng.elem[ui.track - 1u].params.model], C_GRAY);
-    else                     cv_text(112, 20, &FONT_XS, CLOUDS_MODE_NAMES[g_eng.clouds.params.mode], C_GRAY);
+    else if (ui.track == 4u) cv_text(112, 20, &FONT_XS, CLOUDS_MODE_NAMES[g_eng.clouds.params.mode], C_GRAY);
+    else                     cv_text(112, 20, &FONT_XS, ui.subpage == 0u ? "ALL VOL" : (ui.subpage == 1u ? "CLD SEND" : "MUTE"), C_GRAY);
 
     /* Preset & 4-Track Live Peak Bars */
     cv_text(6, 36, &FONT_XS, PRESET_NAMES[g_save.preset], C_AMB);
@@ -1014,8 +1055,8 @@ void app_frame(void) {
         ui.msg_until = 0u;
         ui.redraw = 1u;
     }
-    /* Refresh live track meters ~15 fps */
-    if (now - last_meter_ms >= 66u) {
+    /* Refresh live track meters ~10 fps (saves SPI DMA bus for audio!) */
+    if (now - last_meter_ms >= 100u) {
         last_meter_ms = now;
         ui.redraw = 1u;
     }

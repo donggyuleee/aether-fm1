@@ -84,8 +84,9 @@ void aether_elements_init(AetherElements *e, uint32_t seed) {
     e->midi_note = 60.0f;
     e->frequency = 261.6256f / AETHER_DSP_RATE;
     e->strength = 0.75f;
-    e->resolution = 24u;
+    e->resolution = 16u;
     e->prev_position = e->params.position;
+    e->sleeping = 1u; /* Sleep until first note_on! */
 
     aether_svf_init(&e->blow_svf);
     aether_svf_init(&e->strike_svf);
@@ -114,6 +115,8 @@ void aether_elements_note_on(AetherElements *e, float midi_note, float velocity)
     e->strength = aether_clampf(velocity, 0.05f, 1.0f);
     e->gate = 1u;
     e->prev_gate = 0u;
+    e->sleeping = 0u;
+    e->idle_blocks = 0u;
 }
 
 void aether_elements_note_off(AetherElements *e) {
@@ -359,49 +362,61 @@ static void elem_process_string(
 }
 
 void aether_elements_render(AetherElements *e, float *out_l, float *out_r, size_t frames) {
+    if (frames > AETHER_MAX_BLOCK) frames = AETHER_MAX_BLOCK;
+
+    /* Idle auto-sleep: save 100% CPU on inactive Elements tracks! */
+    if (e->sleeping && !e->gate) {
+        aether_memset(out_l, 0u, frames * sizeof(float));
+        aether_memset(out_r, 0u, frames * sizeof(float));
+        return;
+    }
+
     float *excite_buf       = e->scratch_excite;
     float *bow_strength_buf = e->scratch_bow_str;
     float *center_buf       = e->scratch_center;
     float *sides_buf        = e->scratch_sides;
     float *mode_amp         = e->scratch_mode_amp;
 
-    if (frames > AETHER_MAX_BLOCK) frames = AETHER_MAX_BLOCK;
     elem_render_exciter(e, excite_buf, bow_strength_buf, frames);
 
     if (e->params.model == ELEM_RES_MODAL) {
         size_t num_modes = elem_compute_modal_filters(e, mode_amp);
         size_t num_bowed = num_modes < AETHER_BOWED_MODES ? num_modes : AETHER_BOWED_MODES;
-        float pos_inc = (e->params.position - e->prev_position) / (float)frames;
         const uint16_t bow_mask = AETHER_BOW_DELAY_LEN - 1u;
 
+        /* Hoist Cosine pickup weights OUTSIDE the per-sample loop (massive pi32v2 speedup!) */
+        e->stereo_lfo_phase += (0.35f * (float)frames) / AETHER_DSP_RATE;
+        if (e->stereo_lfo_phase >= 1.0f) e->stereo_lfo_phase -= 1.0f;
+        e->prev_position = aether_one_pole(e->prev_position, e->params.position, 0.25f);
+        float lfo = e->stereo_lfo_phase > 0.5f ? (1.0f - e->stereo_lfo_phase) : e->stereo_lfo_phase;
+
+        AetherCosOsc amp_c, amp_s;
+        aether_cos_osc_init(&amp_c, e->prev_position * 0.45f);
+        aether_cos_osc_init(&amp_s, (0.12f + lfo * 0.32f));
+        aether_cos_osc_start(&amp_c);
+        aether_cos_osc_start(&amp_s);
+        float *wc = e->scratch_wc;
+        float *ws = e->scratch_ws;
+        for (size_t m = 0; m < num_modes; ++m) {
+            wc[m] = mode_amp[m] * aether_cos_osc_next(&amp_c);
+            ws[m] = mode_amp[m] * aether_cos_osc_next(&amp_s);
+        }
+
+        int use_bow = (e->params.bow_level > 0.005f || aether_fabsf(e->bow_signal) > 1e-4f);
         for (size_t i = 0; i < frames; ++i) {
-            e->stereo_lfo_phase += 0.35f / AETHER_DSP_RATE;
-            if (e->stereo_lfo_phase >= 1.0f) e->stereo_lfo_phase -= 1.0f;
-            e->prev_position += pos_inc;
-            float lfo = e->stereo_lfo_phase > 0.5f ? (1.0f - e->stereo_lfo_phase) : e->stereo_lfo_phase;
-
-            AetherCosOsc amp_c, amp_s;
-            aether_cos_osc_init(&amp_c, e->prev_position * 0.45f);
-            aether_cos_osc_init(&amp_s, (0.12f + lfo * 0.32f));
-            aether_cos_osc_start(&amp_c);
-            aether_cos_osc_start(&amp_s);
-
             float input = excite_buf[i] * 0.22f;
             float sum_c = 0.0f;
             float sum_s = 0.0f;
 
-            /* True modal impulse ringing (unnormalized BP with exact 1/g tilt compensation!) */
             for (size_t m = 0; m < num_modes; ++m) {
-                float s = aether_svf_bp(&e->mode_svf[m], input) * mode_amp[m];
-                sum_c += s * aether_cos_osc_next(&amp_c);
-                sum_s += s * aether_cos_osc_next(&amp_s);
+                float s = aether_svf_bp(&e->mode_svf[m], input);
+                sum_c += s * wc[m];
+                sum_s += s * ws[m];
             }
 
-            /* Bowed banded waveguides */
-            if (e->params.bow_level > 0.005f || aether_fabsf(e->bow_signal) > 1e-4f) {
+            if (use_bow) {
                 float bow_accum = 0.0f;
                 float b_in = input * 0.35f + e->bow_signal;
-                aether_cos_osc_start(&amp_c);
                 for (size_t b = 0; b < num_bowed; ++b) {
                     uint16_t rptr = (uint16_t)((e->bow_ptr[b] - e->bow_len[b]) & bow_mask);
                     float d_s = 0.985f * aether_s16_to_float(e->bow_delay[b][rptr]);
@@ -409,7 +424,7 @@ void aether_elements_render(AetherElements *e, float *out_l, float *out_r, size_
                     float filt = aether_svf_bp_norm(&e->bow_svf_mode[b], b_in + d_s);
                     e->bow_delay[b][e->bow_ptr[b]] = aether_float_to_s16(aether_soft_clip(filt));
                     e->bow_ptr[b] = (uint16_t)((e->bow_ptr[b] + 1u) & bow_mask);
-                    sum_c += filt * aether_cos_osc_next(&amp_c) * 1.35f * mode_amp[b];
+                    sum_c += filt * wc[b] * 1.35f;
                 }
                 e->bow_signal = elem_bow_table(bow_accum, bow_strength_buf[i]);
             }
@@ -459,14 +474,25 @@ void aether_elements_render(AetherElements *e, float *out_l, float *out_r, size_
     }
 
     float spread = aether_clampf(e->params.stereo_spread, 0.0f, 1.0f);
+    float blk_peak = 0.0f;
     for (size_t i = 0; i < frames; ++i) {
         float c = center_buf[i];
-        float dc_y = c - e->out_dc_x + 0.996f * e->out_dc_y;
+        float dc_y = c - e->out_dc_x + 0.995f * e->out_dc_y;
         e->out_dc_x = c;
         e->out_dc_y = dc_y;
 
         float side = sides_buf[i] * spread * 0.60f;
-        out_l[i] = aether_soft_clip((dc_y + side) * 0.78f);
-        out_r[i] = aether_soft_clip((dc_y - side) * 0.78f);
+        float ol = aether_soft_clip((dc_y + side) * 0.78f);
+        float or_ = aether_soft_clip((dc_y - side) * 0.78f);
+        out_l[i] = ol;
+        out_r[i] = or_;
+        float a = aether_fabsf(ol) > aether_fabsf(or_) ? aether_fabsf(ol) : aether_fabsf(or_);
+        if (a > blk_peak) blk_peak = a;
+    }
+
+    if (!e->gate && blk_peak < 0.00015f) {
+        if (++e->idle_blocks >= 24u) e->sleeping = 1u;
+    } else {
+        e->idle_blocks = 0u;
     }
 }
